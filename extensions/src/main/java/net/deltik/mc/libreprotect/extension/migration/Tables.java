@@ -54,6 +54,19 @@ final class Tables {
     }
 
     /**
+     * @return whether CoreProtect derives the column from the others of its
+     *         table, so that a target without it loses nothing: the SHA-256
+     *         of {@code blockdata_map}'s data, which later CoreProtects keep
+     *         on SQLite, MySQL and DuckDB and look block data up by. Their
+     *         lookups still find a row without it, as they find the rows
+     *         from before they had it, so a target that has it gets none
+     *         from a source without it.
+     */
+    static boolean isDerived(String table, String column) {
+        return table.equals("blockdata_map") && column.equalsIgnoreCase("data_hash");
+    }
+
+    /**
      * @return whether the table holds reference data (the {@code *_map}
      *         tables, {@code user}, {@code world} and {@code version}), which
      *         validation always compares in full

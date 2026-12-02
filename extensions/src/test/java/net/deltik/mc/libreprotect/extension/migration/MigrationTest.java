@@ -250,6 +250,25 @@ class MigrationTest {
     class Sources {
 
         @Test
+        @DisplayName("should leave behind a column that CoreProtect derives, for a target without it, such as"
+            + " ClickHouse's block data map without a hash, and nothing else")
+        void derivedColumn() throws Exception {
+            List<String> source = List.of("rowid", "id", "data", "data_hash");
+            List<String> clickHouse = List.of("rowid", "id", "data", "_key_x");
+
+            assertEquals(List.of(List.of("rowid", "id", "data"), List.of("rowid", "id", "data")),
+                Migration.matchColumns("blockdata_map", source, clickHouse));
+            assertEquals(List.of(List.of("rowid", "id", "data", "data_hash"), List.of("ROWID", "ID", "DATA",
+                "DATA_HASH")), Migration.matchColumns("blockdata_map", source, List.of("ROWID", "ID", "DATA",
+                "DATA_HASH")));
+            MigrationException missing = assertThrows(MigrationException.class,
+                () -> Migration.matchColumns("material_map", List.of("rowid", "id", "data_hash"),
+                    List.of("rowid", "id")));
+            assertTrue(missing.getMessage().startsWith("Table material_map of the target has no column data_hash"),
+                missing::getMessage);
+        }
+
+        @Test
         @DisplayName("should find the source's tables whatever case the catalog reports their names in")
         void tableNamesInAnotherCase() throws Exception {
             // Like MySQL with lower_case_table_names, which reports cp_* for a table-prefix of CP_

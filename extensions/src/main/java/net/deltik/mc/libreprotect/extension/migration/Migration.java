@@ -283,34 +283,49 @@ final class Migration implements Runnable {
     /**
      * Match each table's source columns to the target's. Every source column
      * must exist in the target, except the key columns that ClickHouse's
-     * views add, so nothing is silently left behind.
+     * views add and the columns that CoreProtect derives from the others
+     * ({@link Tables#isDerived}), so nothing is silently left behind.
      */
     private List<TableCopy> plan(RowSource source, RowSink sink, List<String> names, Map<String, TableStats> stats,
                                  Map<String, Long> highWater) throws SQLException, MigrationException {
         List<TableCopy> tables = new ArrayList<>();
         for (String table : names) {
-            Map<String, String> targetColumns = new HashMap<>();
-            for (String column : sink.columns(table)) {
-                targetColumns.put(column.toLowerCase(Locale.ROOT), column);
-            }
-            List<String> from = new ArrayList<>();
-            List<String> to = new ArrayList<>();
-            for (String column : source.columns(table)) {
-                String match = targetColumns.get(column.toLowerCase(Locale.ROOT));
-                if (match != null) {
-                    from.add(column);
-                    to.add(match);
-                } else if (!column.startsWith("_key_")) {
-                    throw new MigrationException("Table " + table + " of the target has no column " + column
-                        + ", which the source has. The target's schema doesn't match this CoreProtect version.");
-                }
-            }
+            List<List<String>> matched = matchColumns(table, source.columns(table), sink.columns(table));
+            List<String> from = matched.get(0);
+            List<String> to = matched.get(1);
             TableStats tableStats = stats.get(table);
             boolean full = fullValidation || tableStats.count() <= FULL_COMPARISON_ROWS || Tables.isReference(table);
             tables.add(new TableCopy(table, from, to, tableStats, highWater.get(table),
                 full ? null : SamplePlan.forRows(tableStats.count(), random)));
         }
         return tables;
+    }
+
+    /**
+     * @return the source's columns that the target has, and the target's
+     *         names of them, matched without regard to case
+     * @throws MigrationException if the target lacks a source column that
+     *                            {@link #plan} doesn't let it lack
+     */
+    static List<List<String>> matchColumns(String table, List<String> sourceColumns, List<String> targetColumns)
+        throws MigrationException {
+        Map<String, String> byName = new HashMap<>();
+        for (String column : targetColumns) {
+            byName.put(column.toLowerCase(Locale.ROOT), column);
+        }
+        List<String> from = new ArrayList<>();
+        List<String> to = new ArrayList<>();
+        for (String column : sourceColumns) {
+            String match = byName.get(column.toLowerCase(Locale.ROOT));
+            if (match != null) {
+                from.add(column);
+                to.add(match);
+            } else if (!column.startsWith("_key_") && !Tables.isDerived(table, column)) {
+                throw new MigrationException("Table " + table + " of the target has no column " + column
+                    + ", which the source has. The target's schema doesn't match this CoreProtect version.");
+            }
+        }
+        return List.of(from, to);
     }
 
     private void validate(RowSource source, RowSink sink, List<TableCopy> tables, Set<String> ignored, Retry retry,
