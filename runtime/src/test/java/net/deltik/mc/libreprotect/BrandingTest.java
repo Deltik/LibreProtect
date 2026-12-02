@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.logging.Level;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -67,6 +68,21 @@ class BrandingTest {
                 assertTrue(Branding.isDropped(result), phrase.name());
                 assertTrue(Branding.isDropped("\u00A73" + result + "\u00A77 (Please check config.yml)"), phrase.name());
             }
+        }
+
+        @Test
+        @DisplayName("leaves nothing of a dropped line, for messages that bypass sendMessage(String)")
+        void dropsWholeLine() {
+            // As CoreProtect renders its Patreon link for a clickable link, with a token where the link goes
+            String token = "\u0007__CP_LINK_TARGET__\u0007";
+            String result = Branding.phrase(Phrase.LINK_PATREON, new String[] {WHITE, token},
+                "Patreon:" + WHITE + " " + token);
+
+            assertEquals(Branding.DROP, result);
+            assertFalse(result.contains(token), "a link target left to make clickable");
+            assertFalse(result.toLowerCase(Locale.ROOT).contains("patreon"));
+            assertFalse(Branding.phrase(Phrase.LINK_PATREON, new String[] {WHITE, "www.patreon.com/coreprotect/"},
+                "Patreon:" + WHITE + " www.patreon.com/coreprotect/").contains("patreon"));
         }
 
         @Test

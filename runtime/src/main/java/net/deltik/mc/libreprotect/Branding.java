@@ -55,7 +55,12 @@ public final class Branding {
     /**
      * Marks a phrase whose whole message is left out. It is random, so text
      * written by players, which CoreProtect shows in lookups, can't contain
-     * it and hide a line.
+     * it and hide a line. A dropped phrase renders as this alone, without
+     * its text: some paths send a message to players other than through
+     * {@code sendMessage(String)}, such as CoreProtect's clickable links on
+     * Paper and Spigot, which find no link in it then and fall back to
+     * {@code sendMessage(String)}, and nothing of the phrase can show if one
+     * doesn't.
      */
     static final String DROP = "\uFDD0" + UUID.randomUUID() + "\uFDD1";
 
@@ -100,7 +105,7 @@ public final class Branding {
         try {
             String name = phrase.name();
             if (DROPPED.contains(name)) {
-                return rendered + DROP;
+                return DROP;
             }
             // Update messages show the release that LibreProtect found, when there is one
             String update = UpdatePhrases.rewrite(name, params, rendered);
