@@ -271,9 +271,9 @@ class MigrationCapabilitiesTest {
                     "net/coreprotect/consumer/Consumer#endDatabaseReload(Z)V",
                     "net/coreprotect/consumer/Consumer#haltPersistence()V",
                     "net/coreprotect/services/ShutdownService#waitForMaintenanceCompletion(J)V",
-                    // Whatever it returns
+                    // Whatever it returns, with one flag or two
                     "net/coreprotect/config/ConfigHandler#loadDatabase(Lnet/coreprotect/database/clickhouse/"
-                        + "ClickHouseDatabase;Z)",
+                        + "ClickHouseDatabase;Z",
                     "net/coreprotect/config/DatabaseConfigWriter#persistDatabaseType("
                         + "Lnet/coreprotect/database/DatabaseType;)V"));
             } else {
@@ -512,7 +512,7 @@ class MigrationCapabilitiesTest {
             assertEquals(EnumSet.of(Engine.SQLITE, Engine.MYSQL, Engine.DUCKDB), migration.engines());
             // What they rely on is the same method, under its new signature, whatever it returns
             String relied = "relies\tmigrate-db.protocol\tnet/coreprotect/config/ConfigHandler#loadDatabase(L"
-                + renamedClass.replace('.', '/') + ";Z)";
+                + renamedClass.replace('.', '/') + ";Z";
             assertTrue(protocol.reportLines().stream().anyMatch(line -> line.startsWith(relied)),
                 protocol.reportLines()::toString);
             // Only ClickHouse's own migrations name the class, and turn off

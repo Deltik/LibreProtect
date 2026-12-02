@@ -97,18 +97,22 @@ final class DatabaseTypeSelection implements Selection {
             void.class, type.type()).throwing(IOException.class);
         lock = MigrationProtocol.need(upstream, ConfigLock.CAPABILITY);
 
-        upstream.relyOn("loads the database that databaseType and the loaded settings select, keeping the caches of"
-            + " identifiers, and throws if it can't", loadDatabase);
+        upstream.relyOn("loads the database that databaseType and the loaded settings select, on later builds claiming"
+            + " the lease on its lock row, keeping the identifier maps and their counters, though it clears the"
+            + " mapping cache by table prefix, and throws if it can't", loadDatabase);
         upstream.relyOn("closes the database in use first, and refuses one with the unfinished migration's status"
             + " unless a migration activates it by handing it a prepared database", checkedLoad(handler));
-        upstream.relyOn("closes the connections of every engine, so that the next database can be loaded",
-            Names.DATABASE, "closeConnection()V");
+        upstream.relyOn("releases the lease on the lock row of the database it closes, where it holds one, and closes"
+            + " the connections of every engine, so that the next database can be loaded", Names.DATABASE,
+            "closeConnection()V");
         // Later CoreProtects refuse to load an external engine with a table-prefix that this doesn't match
         tablePrefixPattern = handler.staticFieldIfPresent("TABLE_PREFIX_PATTERN", Pattern.class);
         upstream.relyOn("loads every engine's settings whichever database-type selects, keeps the configured"
             + " table-prefix in prefixConfig, and co_ for embedded engines"
             + (tablePrefixPattern.exists() ? ", and throws for an external engine whose table-prefix"
-                + " TABLE_PREFIX_PATTERN doesn't match" : ""), Names.CONFIG_HANDLER, "loadConfig()V");
+                + " TABLE_PREFIX_PATTERN doesn't match" : "")
+            + ", and keeps the DuckDB file in duckdb, a path that's absolute or in the data folder",
+            Names.CONFIG_HANDLER, "loadConfig()V");
         upstream.relyOn("atomically sets database-type in config.yml, and use-mysql where it's set",
             persistDatabaseType);
     }
@@ -124,15 +128,20 @@ final class DatabaseTypeSelection implements Selection {
      *         ClickHouse go through, which checks the unfinished migration's
      *         status. It's known by its name and its shape: a database, then
      *         a flag, which some builds use for whether a migration activates
-     *         it and later ones for whether the server is starting. Later
+     *         it and later ones for whether the server is starting, and on
+     *         still later ones, a flag for whether to create indexes. Later
      *         builds also return whether it loaded, which is ignored. Its
      *         first parameter is ClickHouse's class, which only migrations
      *         from or to ClickHouse use, so a rename of that class doesn't
      *         turn off the migrations between the other engines.
      */
     static StaticMethod<Void, RuntimeException> checkedLoad(UpstreamClass handler) throws Missing {
-        return handler.staticMethodShapedIgnoringResult("loadDatabase", Shape.anyObject(),
-            Shape.exactly(boolean.class));
+        Shape flag = Shape.exactly(boolean.class);
+        try {
+            return handler.staticMethodShapedIgnoringResult("loadDatabase", Shape.anyObject(), flag, flag);
+        } catch (Missing e) {
+            return handler.staticMethodShapedIgnoringResult("loadDatabase", Shape.anyObject(), flag);
+        }
     }
 
     @Override
