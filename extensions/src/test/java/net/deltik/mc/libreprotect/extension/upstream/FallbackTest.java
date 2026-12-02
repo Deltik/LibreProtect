@@ -203,6 +203,12 @@ class FallbackTest {
         for (Choice<?> choice : REAL.all()) {
             boolean affected = false;
             for (String[] fields : lines(choice)) {
+                // ConfigLock relies on whichever of ConfigHandler's methods hold its lock, under whatever
+                // signatures they have, so a rename of a class in one changes what it records, which the audit
+                // sees, and not whether it's available
+                if (choice.id().equals(ConfigLock.CAPABILITY.id()) && fields[0].equals("relies")) {
+                    continue;
+                }
                 affected |= fields.length > 2 && (group.contains(fields[2]) || fields[2].startsWith(group.get(0) + "#"));
             }
             if (affected) {

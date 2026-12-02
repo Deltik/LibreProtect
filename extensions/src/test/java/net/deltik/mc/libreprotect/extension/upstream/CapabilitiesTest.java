@@ -115,6 +115,7 @@ class CapabilitiesTest {
         expected.put("hook.entity-spawn-verification", ENGINE_TYPES ? "invalidate" : "absent");
         expected.put("hook.duckdb-recovery", ENGINE_TYPES ? "recovery-requests" : "absent");
         expected.put("hook.purge-worker", ENGINE_TYPES ? "worker-running" : "absent");
+        expected.put("hook.reload-snapshot", ENGINE_TYPES ? "runtime-snapshot" : "absent");
         expected.put("migrate-db.incomplete-mark", ENGINE_TYPES ? "dedicated-status" : "locked-forever");
         expected.put("migrate-db.schema", ENGINE_TYPES ? "by-engine-type" : "by-use-mysql");
         expected.put("migrate-db.transcoding", ENGINE_TYPES ? "statement-codecs" : "absent");

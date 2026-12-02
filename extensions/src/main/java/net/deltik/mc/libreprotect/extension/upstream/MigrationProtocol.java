@@ -88,13 +88,15 @@ public final class MigrationProtocol {
     private final Choice<Hooks.LockHeartbeat> heartbeat;
     private final Choice<Hooks.EntitySpawnVerification> spawnVerification;
     private final Choice<Hooks.DuckDBRecovery> recovery;
+    private final Choice<Hooks.ReloadSnapshot> reloadSnapshot;
 
     private MigrationProtocol(Pause pause, Selection selection, ActiveDatabase database, Flags flags,
                               ConsumerGate gate, StaticMethod<Connection, RuntimeException> getConnection,
                               StaticMethod<Boolean, InterruptedException> awaitDrain,
                               Choice<Hooks.LockHeartbeat> heartbeat,
                               Choice<Hooks.EntitySpawnVerification> spawnVerification,
-                              Choice<Hooks.DuckDBRecovery> recovery) {
+                              Choice<Hooks.DuckDBRecovery> recovery,
+                              Choice<Hooks.ReloadSnapshot> reloadSnapshot) {
         this.pause = pause;
         this.selection = selection;
         this.database = database;
@@ -105,6 +107,7 @@ public final class MigrationProtocol {
         this.heartbeat = heartbeat;
         this.spawnVerification = spawnVerification;
         this.recovery = recovery;
+        this.reloadSnapshot = reloadSnapshot;
     }
 
     private static MigrationProtocol reloadLifecycle(Upstream upstream) throws Missing {
@@ -118,7 +121,7 @@ public final class MigrationProtocol {
         return new MigrationProtocol(pause, selection, need(upstream, ActiveDatabase.CAPABILITY),
             flags(upstream), need(upstream, ConsumerGate.CAPABILITY), getConnection(upstream),
             awaitDrain, Hooks.LOCK_HEARTBEAT.probe(upstream), Hooks.ENTITY_SPAWN_VERIFICATION.probe(upstream),
-            Hooks.DUCKDB_RECOVERY.probe(upstream));
+            Hooks.DUCKDB_RECOVERY.probe(upstream), Hooks.RELOAD_SNAPSHOT.probe(upstream));
     }
 
     private static MigrationProtocol flagProtocol(Upstream upstream) throws Missing {
@@ -135,7 +138,7 @@ public final class MigrationProtocol {
         return new MigrationProtocol(pause, selection, need(upstream, ActiveDatabase.CAPABILITY),
             flags(upstream), need(upstream, ConsumerGate.CAPABILITY), getConnection(upstream), null,
             Hooks.LOCK_HEARTBEAT.probe(upstream), Hooks.ENTITY_SPAWN_VERIFICATION.probe(upstream),
-            Hooks.DUCKDB_RECOVERY.probe(upstream));
+            Hooks.DUCKDB_RECOVERY.probe(upstream), Hooks.RELOAD_SNAPSHOT.probe(upstream));
     }
 
     /**
@@ -231,11 +234,19 @@ public final class MigrationProtocol {
     }
 
     /**
+     * @return CoreProtect's snapshot of the settings that it reopens its
+     *         database with, as far as it has one
+     */
+    Choice<Hooks.ReloadSnapshot> reloadSnapshot() {
+        return reloadSnapshot;
+    }
+
+    /**
      * For tests without a server: the same protocol, with the tasks it runs
      * on the server's thread run by {@code executor} instead.
      */
     MigrationProtocol onServerThread(Executor executor) {
         return new MigrationProtocol(pause.onServerThread(executor), selection, database, flags, gate, getConnection,
-            awaitDrain, heartbeat, spawnVerification, recovery);
+            awaitDrain, heartbeat, spawnVerification, recovery, reloadSnapshot);
     }
 }

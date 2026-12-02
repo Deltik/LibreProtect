@@ -42,16 +42,27 @@ public final class Names {
     public static final String OPERATION_START_RESULT = "net.coreprotect.consumer.Consumer$OperationStartResult";
     public static final String PROCESS = "net.coreprotect.consumer.process.Process";
     public static final String DATABASE = "net.coreprotect.database.Database";
+    /** The lease on a relational database's lock row that later CoreProtects hold while they use it */
+    public static final String RELATIONAL_DATABASE_LOCK = "net.coreprotect.database.RelationalDatabaseLock";
+    /** The lifecycle of later CoreProtects: its readiness, maintenance claims and reopens of its database */
+    public static final String CORE_PROTECT_RUNTIME = "net.coreprotect.services.CoreProtectRuntime";
     /** CoreProtect's enum of database engines, which replaced {@code use-mysql} */
     public static final String DATABASE_TYPE = "net.coreprotect.database.DatabaseType";
     public static final String DUCKDB_DATABASE = "net.coreprotect.database.DuckDBDatabase";
     public static final String DUCKDB_RECOVERY = "net.coreprotect.database.DuckDBRecovery";
     public static final String PURGE_POLICY = "net.coreprotect.database.PurgePolicy";
+    public static final String PURGE_FILTER = "net.coreprotect.database.PurgeFilter";
+    public static final String PATCH = "net.coreprotect.patch.Patch";
+    /** The versions of CoreProtect's builds and databases, with their pre-releases, which later CoreProtects compare */
+    public static final String BUILD_VERSION = "net.coreprotect.patch.BuildVersion";
+    /** The version and branch that later CoreProtects' builds record in their JAR */
+    public static final String BUILD_METADATA = "net.coreprotect.services.BuildMetadata";
     public static final String CLICKHOUSE_BATCH_IDENTITY =
         "net.coreprotect.database.clickhouse.ClickHouseBatchIdentity";
     public static final String CLICKHOUSE_BATCH_PUBLISHER =
         "net.coreprotect.database.clickhouse.ClickHouseBatchPublisher";
     public static final String CLICKHOUSE_BATCH_RECEIPT = "net.coreprotect.database.clickhouse.ClickHouseBatchReceipt";
+    public static final String CLICKHOUSE_CATALOG_LOCK = "net.coreprotect.database.clickhouse.ClickHouseCatalogLock";
     public static final String CLICKHOUSE_DATABASE = "net.coreprotect.database.clickhouse.ClickHouseDatabase";
     public static final String CLICKHOUSE_EVENT_BATCH = "net.coreprotect.database.clickhouse.ClickHouseEventBatch";
     public static final String CLICKHOUSE_FAMILY = "net.coreprotect.database.clickhouse.ClickHouseFamily";
@@ -71,8 +82,12 @@ public final class Names {
     public static final String CLICKHOUSE_NATIVE_CLIENT = "net.coreprotect.database.clickhouse.ClickHouseNativeClient";
     public static final String CLICKHOUSE_RETENTION = "net.coreprotect.database.clickhouse.ClickHouseRetention";
     public static final String CLICKHOUSE_SCHEMA = "net.coreprotect.database.clickhouse.ClickHouseSchema";
+    public static final String CLICKHOUSE_SCHEMA_UPGRADE =
+        "net.coreprotect.database.clickhouse.ClickHouseSchemaUpgrade";
     public static final String CLICKHOUSE_STARTUP_RECONCILER =
         "net.coreprotect.database.clickhouse.ClickHouseStartupReconciler";
+    public static final String CLICKHOUSE_STORAGE_IDENTITY =
+        "net.coreprotect.database.clickhouse.ClickHouseStorageIdentity";
     public static final String CLICKHOUSE_WRITE_BATCH = "net.coreprotect.database.clickhouse.ClickHouseWriteBatch";
     public static final String CLICKHOUSE_WRITER_REGISTRATION =
         "net.coreprotect.database.clickhouse.ClickHouseWriterRegistration";

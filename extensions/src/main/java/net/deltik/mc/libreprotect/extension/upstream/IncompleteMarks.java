@@ -70,7 +70,18 @@ public final class IncompleteMarks {
         upstream.relyOn("refuses to load a database with the unfinished migration's status, unless a migration"
             + " activates it by handing it a prepared ClickHouse database; on some builds, at startup on MySQL with"
             + " database-lock, it first fails, before creating tables, when the database lock check finds the"
-            + " database locked", DatabaseTypeSelection.checkedLoad(upstream.type(Names.CONFIG_HANDLER)));
+            + " database locked, and on later builds, before creating tables, it claims the lease on the"
+            + " database's lock row, which refuses that status", DatabaseTypeSelection.checkedLoad(
+                upstream.type(Names.CONFIG_HANDLER)));
+        upstream.relyOnSince(Designs.RELATIONAL_LEASES, "claims the lease on the active relational database's lock"
+            + " row, which fails for the unfinished migration's status, whether or not database-lock is on",
+            Names.DATABASE, "claimRelationalDatabaseLock(ZLjava/lang/Long;Z)L" + Names.DATABASE.replace('.', '/')
+                + "$LockClaimOutcome;");
+        upstream.relyOnSince(Designs.RELATIONAL_LEASES, "claims the lock row by compare-and-set from an inactive or"
+            + " expired status only, never overwriting the unfinished migration's status, for which it throws",
+            Names.RELATIONAL_DATABASE_LOCK, "claim(L" + Names.RELATIONAL_DATABASE_LOCK.replace('.', '/')
+                + "$ConnectionFactory;Ljava/lang/String;ZLjava/lang/Long;ZLjava/lang/Runnable;)L"
+                + Names.RELATIONAL_DATABASE_LOCK.replace('.', '/') + ";");
         relyOnStartupCheck(upstream, "treats a database whose lock row has the unfinished migration's status as"
             + " locked");
         return new IncompleteMarks(incomplete, inactive);
@@ -113,6 +124,7 @@ public final class IncompleteMarks {
             upstream.relyOn(check + "; with true, it treats a missing MySQL lock table as unlocked",
                 Names.CONFIG_HANDLER, beforeTables);
         }
+        // Its fingerprint covers what it calls directly, such as loadDatabase, but not all that those call in turn
         upstream.relyOn("fails CoreProtect's start when loading its database throws or fails, or when the database"
             + " lock check finds the database locked", Names.CONFIG_HANDLER, "performInitialization(Z)Z");
         upstream.relyOn("reports CoreProtect's start as failed when its initialization fails",

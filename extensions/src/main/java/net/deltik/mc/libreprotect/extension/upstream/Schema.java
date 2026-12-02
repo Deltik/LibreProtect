@@ -39,9 +39,10 @@ import java.util.Set;
  * CoreProtect's own code that creates its tables, for a migration's target,
  * so the target gets exactly the schema of the CoreProtect that runs.
  *
- * <p>On SQLite and MySQL, upstream closes the connection it's given, and
- * CoreProtect 24 reports errors instead of throwing them, so the caller
- * checks the tables afterward. ClickHouse creates its schema its own way.
+ * <p>On SQLite and MySQL, CoreProtect 24 closes the connection it's given,
+ * and CoreProtect 25 leaves it open; CoreProtect 24 also reports errors
+ * instead of throwing them, so the caller checks the tables afterward.
+ * ClickHouse creates its schema its own way.
  */
 public final class Schema {
 

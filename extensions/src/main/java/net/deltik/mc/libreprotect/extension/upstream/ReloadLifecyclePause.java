@@ -57,6 +57,7 @@ final class ReloadLifecyclePause implements Pause {
     private final StaticMethod<Void, RuntimeException> halt;
     private final StaticMethod<Boolean, RuntimeException> reloadRunning;
     private final StaticMethod<Boolean, RuntimeException> reloadPaused;
+    private final StaticMethod<Boolean, RuntimeException> reloadBlocked;
     private final StaticMethod<?, RuntimeException> shutdownSignal;
     private final StaticMethod<Boolean, InterruptedException> awaitDrain;
     private final ConsumerGate gate;
@@ -74,6 +75,7 @@ final class ReloadLifecyclePause implements Pause {
         halt = consumer.staticMethod("haltPersistence", void.class);
         reloadRunning = consumer.staticMethod("isDatabaseReloadRunning", boolean.class);
         reloadPaused = consumer.staticMethod("isDatabaseReloadPaused", boolean.class);
+        reloadBlocked = consumer.staticMethod("isDatabaseReloadBlocked", boolean.class);
         shutdownSignal = consumer.staticMethod("databaseReloadShutdownSignal", Future.class);
         awaitDrain = upstream.type(Names.DATABASE).staticMethod("awaitConnectionDrain", boolean.class, long.class)
             .throwing(InterruptedException.class);
@@ -87,15 +89,20 @@ final class ReloadLifecyclePause implements Pause {
             + " purge or a rollback is in the way", begin);
         upstream.relyOn("takes the database lifecycle's write lock for the calling thread, which keeps the"
             + " consumer's batches and other threads' connections out", lock);
-        upstream.relyOn("releases the write lock only on the thread that holds it, and resumes persistence if asked",
-            end);
+        upstream.relyOn("releases the write lock only on the thread that holds it, and resumes persistence if asked,"
+            + " unless persistence is halted", end);
         upstream.relyOn("stops saving events until CoreProtect restarts", halt);
         upstream.relyOn("gives a copy of the signal that completes once shutdown blocks reloads", shutdownSignal);
         upstream.relyOn("waits until every connection it handed out is closed", awaitDrain);
         upstream.relyOn("hands connections to the thread that holds the reload's write lock while persistence is"
             + " paused, and to no other", Names.DATABASE, "getConnection(ZZZI)Ljava/sql/Connection;");
         upstream.relyOn("tells every thread but the one that holds the reload's write lock that the database is"
-            + " blocked while persistence is paused", Names.CONSUMER, "isDatabaseReloadBlocked()Z");
+            + " blocked while persistence is paused for a reload, or the database must be reopened, such as after a"
+            + " reload failed", reloadBlocked);
+        // The one writer that a reload doesn't keep out, of a row that a migration never copies
+        upstream.relyOnSince(Designs.RELATIONAL_LEASES, "renews the lease of the claimed database's lock row from a"
+            + " thread of its own, writing only that row, compare-and-set on its status and time, and halts"
+            + " persistence once it can't for 15 seconds", Names.RELATIONAL_DATABASE_LOCK, "heartbeat()V");
         upstream.relyOn("blocks new reloads first, waits for a running one, and then while migrationRunning is set",
             Names.SHUTDOWN_SERVICE, "safeShutdown(Lorg/bukkit/plugin/Plugin;)V");
         upstream.relyOn("waits while a database reload runs", Names.SHUTDOWN_SERVICE, "waitForMaintenanceCompletion(J)V");
@@ -122,6 +129,10 @@ final class ReloadLifecyclePause implements Pause {
             // Such as after a purge or an upgrade of its database failed
             return "CoreProtect paused saving events until its database is reloaded. Run /co reload, and try"
                 + " again.";
+        }
+        if (reloadBlocked.call()) {
+            // Such as after /co reload failed, which leaves the database closed until one succeeds
+            return "CoreProtect's database must be reloaded first. Run /co reload, and try again.";
         }
         return null;
     }

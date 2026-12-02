@@ -51,8 +51,9 @@ import java.util.TreeSet;
  * across kinds. So hold it only while CoreProtect's consumer is paused and
  * its reloads are locked out, as while a migration holds CoreProtect's
  * database reload; then only the locked resolutions, from event listeners,
- * can change identifiers, and on later builds none can: they first try the
- * database reload's lock, which the migration holds.
+ * can change identifiers, and on later builds only those already past their
+ * check: they refuse while a database reload runs, and try its lock, which
+ * the migration holds, to read.
  */
 public final class ConfigLock {
 
@@ -63,9 +64,10 @@ public final class ConfigLock {
     private static final Map<String, String> HOLDERS = new HashMap<>();
 
     static {
-        HOLDERS.put("resolveMissingIdentifierId", "resolves an identifier that its cache lacks, allocating a new"
-            + " one, reading it from ClickHouse or reloading that kind's whole cache, and on ClickHouse publishing"
-            + " a new one there before caching it, while holding the lock on ConfigHandler");
+        HOLDERS.put("resolveMissingIdentifierId", "resolves an identifier that its caches lack: in a consumer batch,"
+            + " staging it there and inserting block data through the batch's connection; otherwise reading it from"
+            + " ClickHouse, or block data from the database, reloading that kind's whole cache, or allocating a new"
+            + " one, which on ClickHouse it publishes before caching it; while holding the lock on ConfigHandler");
         HOLDERS.put("cachePublishedIdentifier", "caches an identifier once ClickHouse has published it, raising the"
             + " counter, while holding the lock on ConfigHandler");
         HOLDERS.put("reloadAndGetId", "reloads a kind's whole identifier cache to look one up, when database-lock"
@@ -74,6 +76,17 @@ public final class ConfigLock {
             + " ClickHouse, while holding the lock on ConfigHandler");
         HOLDERS.put("uncacheIdentifier", "drops an identifier from its cache while holding the lock on"
             + " ConfigHandler");
+        HOLDERS.put("loadMissingBlockDataValue", "reads the value of a block data identifier that its caches lack"
+            + " from the database, through a consumer batch's connection if one is open, staging it in that batch,"
+            + " or else caching it, while holding the lock on ConfigHandler");
+        HOLDERS.put("pushMappingTransaction", "opens a consumer batch's staging of the identifiers that it assigns,"
+            + " while holding the lock on ConfigHandler");
+        HOLDERS.put("popMappingTransaction", "closes a consumer batch's staging, giving back the identifiers that"
+            + " it reserved and didn't commit, while holding the lock on ConfigHandler");
+        HOLDERS.put("rollbackMappingSavepoint", "gives back the identifiers that a consumer batch reserved after a"
+            + " savepoint that it rolled back to, while holding the lock on ConfigHandler");
+        HOLDERS.put("publishStagedReferences", "caches the identifiers that a consumer batch committed and raises"
+            + " the counters to them, while holding the lock on ConfigHandler");
     }
 
     private final Object monitor;

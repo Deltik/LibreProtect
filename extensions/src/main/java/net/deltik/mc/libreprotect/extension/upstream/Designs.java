@@ -104,6 +104,81 @@ public final class Designs {
         Names.CLICKHOUSE_LOOKUP_INDEX + "#recoverStale",
         Names.CLICKHOUSE_LOOKUP_INDEX + "#recoverStartup");
 
+    /**
+     * CoreProtect's lease on the lock row of a relational database, which it
+     * claims by compare-and-set when it loads one and renews from a thread of
+     * its own, refusing the unfinished migration's status, and which its
+     * consumer's batches no longer write themselves while it's held. Its
+     * traces come from the lease and the database's claim and check of it.
+     */
+    public static final Design RELATIONAL_LEASES = Design.of("relational database lock leases",
+        Names.RELATIONAL_DATABASE_LOCK,
+        Names.DATABASE + "#claimRelationalDatabaseLock",
+        Names.DATABASE + "#hasActiveRelationalLock");
+
+    /**
+     * CoreProtect's runtime lifecycle, which coordinates its readiness, its
+     * maintenance claims and reopens of its database, after a failure with
+     * the settings of its last snapshot of them. It gates reads: lookups,
+     * inspections and API reads each take a read lease, which maintenance,
+     * a background purge claim included, refuses while it's held, or waits
+     * for reads to drain. Its traces come from the runtime, its snapshot of
+     * the settings, its check of whether only reads keep a purge from
+     * starting, and the plugin's accessor of it.
+     */
+    public static final Design RUNTIME = Design.of("runtime lifecycle",
+        Names.CORE_PROTECT_RUNTIME,
+        Names.CORE_PROTECT_RUNTIME + "#setInitialSnapshot",
+        Names.CORE_PROTECT_RUNTIME + "#isLegacyPurgeBlockedOnlyByReads",
+        Names.CONFIG_HANDLER + "#captureReloadSnapshot",
+        Names.CORE_PROTECT + "#getRuntime");
+
+    /**
+     * CoreProtect's build versions, which keep the pre-release of its own
+     * version, such as {@code 2.25.0-dev} for a development build, and which
+     * it records in its database and compares, a pre-release lower than its
+     * release: a database whose version is the release refuses the
+     * pre-release's build. Its traces come from the version, CoreProtect's
+     * own, and what it takes the pre-release from: its raw version and its
+     * build metadata.
+     */
+    public static final Design BUILD_VERSIONS = Design.of("build versions",
+        Names.BUILD_VERSION,
+        Names.PATCH + "#currentPluginBuildVersion",
+        Names.VERSION_UTILS + "#getRawPluginVersion",
+        Names.BUILD_METADATA);
+
+    /**
+     * CoreProtect's keeping of the rows that live tracked entities refer to:
+     * its purge keeps the {@code block} row of a live entity's spawn, the
+     * kill row and the {@code entity} row of one that a rollback brought
+     * back, however old, so that its lookups and rollbacks still find the
+     * entity. Before it, its purge removed them, and then forgot the links.
+     * Its traces come from the conditions that keep them.
+     */
+    public static final Design LIVE_ENTITY_ROWS = Design.of("purge's keeping of live tracked entities' rows",
+        Names.PURGE_FILTER + "#activeBlockNotExists",
+        Names.PURGE_FILTER + "#activeEntityNotExists");
+
+    /**
+     * CoreProtect's isolation of ClickHouse datasets, its schema 6: each row
+     * of its tables names the dataset that it belongs to and the producer,
+     * the writer of one dataset, that wrote it; its read of the row ID
+     * high-water marks takes them from the namespace's storage metadata and
+     * refuses a namespace that another dataset or producer wrote; the rows of
+     * its lookup index stay under the family of the table that they index;
+     * and an installation that uses the database alone, with
+     * {@code database-lock} on, holds a catalog lock on the namespace.
+     * Databases from before it are upgraded in place when CoreProtect opens
+     * them. Its traces come from the producer identity, the catalog lock and
+     * the upgrade.
+     */
+    public static final Design CLICKHOUSE_DATASETS = Design.of("ClickHouse dataset isolation (schema 6)",
+        Names.CLICKHOUSE_STORAGE_IDENTITY + "#producerIdFor",
+        Names.CLICKHOUSE_CATALOG_LOCK,
+        Names.CLICKHOUSE_SCHEMA_UPGRADE,
+        Names.CLICKHOUSE_SCHEMA + "#V5");
+
     private Designs() {
     }
 }

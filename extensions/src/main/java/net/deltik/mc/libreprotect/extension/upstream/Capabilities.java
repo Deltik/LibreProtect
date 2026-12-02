@@ -57,6 +57,7 @@ public final class Capabilities {
         Hooks.ENTITY_SPAWN_VERIFICATION,
         Hooks.DUCKDB_RECOVERY,
         Hooks.PURGE_WORKER,
+        Hooks.RELOAD_SNAPSHOT,
         IncompleteMarks.CAPABILITY,
         Schema.CAPABILITY,
         Codecs.CAPABILITY,

@@ -194,6 +194,11 @@ final class CoreProtectMigrationSession implements MigrationSession {
             if (flags.shuttingDown() || (claimSignal != null && claimSignal.isDone())) {
                 return "the server is stopping";
             }
+            if (protocol.gate().persistenceHalted()) {
+                // Such as once it lost the source's database lock, which a long read can keep it from renewing
+                return "CoreProtect stopped saving events until the server restarts, such as when it loses its"
+                    + " database lock";
+            }
             return null;
         } catch (RuntimeException | LinkageError e) {
             return "LibreProtect can't tell whether the server is stopping (" + e + ")";
@@ -269,6 +274,9 @@ final class CoreProtectMigrationSession implements MigrationSession {
             }
             afterSwitch(protocol.heartbeat(), Hooks.LockHeartbeat::reset, "write the target's lock soon", notes);
             notes.add(selection.persist(target));
+            // Last, since a switch back needs none: a reopen after a failure would otherwise go back to the source
+            afterSwitch(protocol.reloadSnapshot(), Hooks.ReloadSnapshot::refresh, "reopen the target, not the source,"
+                + " after a failure", notes);
         } catch (Throwable e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

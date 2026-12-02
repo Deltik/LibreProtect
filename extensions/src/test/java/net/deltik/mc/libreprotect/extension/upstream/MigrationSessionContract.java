@@ -30,6 +30,7 @@ import net.deltik.mc.libreprotect.extension.migration.ForwardingSink;
 import net.deltik.mc.libreprotect.extension.migration.MigrationException;
 import net.deltik.mc.libreprotect.extension.migration.MigrationSession;
 import net.deltik.mc.libreprotect.extension.migration.RowSink;
+import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.testutil.CoreProtectFixture;
 import net.deltik.mc.libreprotect.testutil.TestLogger;
 import org.junit.jupiter.api.AfterEach;
@@ -422,10 +423,12 @@ abstract class MigrationSessionContract {
         MigrationSession session = bridge.claim(Engine.SQLITE);
         List<String> notes;
         DatabaseSettings settings;
+        int switched;
         try {
             settings = session.targetSettings();
             RowSink sink = markedTarget(session, settings);
             coreProtect.set("Process.lastLockUpdate", 12345);
+            switched = (int) (System.currentTimeMillis() / 1000L);
 
             notes = session.activate(sink, settings);
         } finally {
@@ -438,7 +441,14 @@ abstract class MigrationSessionContract {
         assertFalse(markedUnfinished(settings.file()), "CoreProtect uses a target that is marked unfinished");
         assertTrue(Files.readString(config).contains(selecting(Engine.SQLITE) + "\n"), Files.readString(config));
         assertTrue(notes.get(0).startsWith("config.yml now selects SQLite ("), notes.toString());
-        assertEquals(0, coreProtect.get("Process.lastLockUpdate"), "the consumer won't write the target's lock soon");
+        if (Designs.RELATIONAL_LEASES.isIn(Upstream.coreProtect())) {
+            // The lease that CoreProtect claimed on the target writes its lock, and set the time of that itself
+            assertTrue((int) coreProtect.get("Process.lastLockUpdate") >= switched,
+                () -> "the lease's time: " + coreProtect.get("Process.lastLockUpdate"));
+        } else {
+            assertEquals(0, coreProtect.get("Process.lastLockUpdate"), "the consumer won't write the target's lock"
+                + " soon");
+        }
         assertFalse(ConfigHandler.migrationRunning);
     }
 }
