@@ -181,10 +181,14 @@ class ClickHouseRowSinkTest {
             assumeTrue(Designs.CLICKHOUSE_LOOKUP_INDEX.isIn(Upstream.coreProtect()),
                 "needs CoreProtect's ClickHouse lookup index");
             server.createSchema(prefix, controlDirectory);
-            // An index row of block row 2 of user 3, without the row, which lookups by player read instead
-            Map<String, Object> indexed = located(1_700_000_000L, 3L, 202311, 1, 64, 3);
+            // An index row of block row 2 of user 3, without the row, which lookups by player read instead: until
+            // CoreProtect isolated datasets, under the batch receipt family, with the month, the table's code and
+            // the user for its location, and since then, under the block family, with the user for its world
+            boolean byFamily = Designs.CLICKHOUSE_DATASETS.isIn(Upstream.coreProtect());
+            Map<String, Object> indexed = byFamily ? located(1_700_000_000L, 3L, 3, 0, 64, 0)
+                : located(1_700_000_000L, 3L, 202311, 1, 64, 3);
             indexed.putAll(Map.of("lookup_kind", 1, "lookup_wid", 1, "lookup_x", -5, "lookup_z", 7));
-            server.insertEvent(prefix, "_batch_receipt", 2, indexed);
+            server.insertEvent(prefix, byFamily ? "block" : "_batch_receipt", 2, indexed);
 
             assertEquals(0, server.queryLong("SELECT count() FROM " + server.table(prefix, "block")));
             UpstreamClass lookups = Upstream.coreProtect().type(Names.CLICKHOUSE_LOOKUP);
@@ -423,6 +427,36 @@ class ClickHouseRowSinkTest {
         }
 
         @Test
+        @DisplayName("should write rows of different months in batches of their own, so that a retry writes only the"
+            + " month that ClickHouse refused")
+        void monthsApart() throws Exception {
+            server.assumeWriterSupported();
+            ClickHouseRowSink sink = sink(server.config(), prefix, controlDirectory, assignments, LIMIT);
+            sink.prepare(Map.of());
+            sink.markIncomplete();
+            // December 2023 on, in UTC, which partitions the event table by month
+            server.execute("ALTER TABLE " + server.table(prefix, "event_data")
+                + " ADD CONSTRAINT lpt_no_december CHECK NOT (family = 'chat' AND time >= 1701388800)");
+            List<String> columns = List.of("time", "user", "wid", "x", "y", "z", "message");
+            List<Row> rows = List.of(
+                new Row(1, new Object[]{1_700_000_000L, 1L, 1L, 0L, 64L, 0L, "in November"}),
+                new Row(2, new Object[]{1_702_000_000L, 1L, 1L, 0L, 64L, 0L, "in December"}),
+                new Row(3, new Object[]{1_700_000_100L, 1L, 1L, 0L, 64L, 0L, "in November too"}));
+
+            Outcome outcome = whileServerRuns(() -> sink.write("chat", columns, rows));
+
+            assertRefused("the 3 chat rows with row IDs 1 to 3", outcome);
+            assertEquals(2, server.queryLong("SELECT count() FROM " + server.table(prefix, "chat")),
+                "November's batch, before December's");
+
+            server.execute("ALTER TABLE " + server.table(prefix, "event_data") + " DROP CONSTRAINT lpt_no_december");
+            assertNull(whileServerRuns(() -> sink.write("chat", columns, rows)).failure());
+            assertEquals(3, server.queryLong("SELECT count() FROM " + server.table(prefix, "chat")));
+            assertEquals(2, server.queryLong("SELECT uniqExact(batch_sequence) FROM "
+                + server.table(prefix, "event_data") + " WHERE family = 'chat'"));
+        }
+
+        @Test
         @DisplayName("should bound the other publications too")
         void refusedMark() throws Exception {
             server.assumeWriterSupported();
@@ -463,6 +497,45 @@ class ClickHouseRowSinkTest {
     @FunctionalInterface
     private interface SinkCall {
         void run() throws Exception;
+    }
+
+    @Nested
+    @DisplayName("A failed publication")
+    class Failures {
+
+        /** Named as the ClickHouse client's error of a server's answer */
+        private static final class ServerException extends RuntimeException {
+            ServerException(String message) {
+                super(message);
+            }
+        }
+
+        @Test
+        @DisplayName("should count as failed on the way when the connection broke, also where CoreProtect attaches"
+            + " its failed insert to the failure of its check")
+        void onTheWay() {
+            assertTrue(ClickHouseRowSink.inTransit(new SQLException("ClickHouse batch publication failed",
+                new RuntimeException(new java.net.SocketException("Connection reset")))));
+            SQLException check = new SQLException("ClickHouse batch partition has no surviving commit evidence");
+            check.addSuppressed(new SQLException("ClickHouse batch publication failed",
+                new RuntimeException(new java.net.ConnectException("Connection refused"))));
+            assertTrue(ClickHouseRowSink.inTransit(new SQLException("Failed to write", check)));
+        }
+
+        @Test
+        @DisplayName("should not count ClickHouse's answers, timeouts or failures without a broken connection as"
+            + " failed on the way")
+        void answered() {
+            assertFalse(ClickHouseRowSink.inTransit(new SQLException("ClickHouse batch publication failed",
+                new ServerException("Code: 469. Violated constraint"))));
+            assertFalse(ClickHouseRowSink.inTransit(new SQLException("ClickHouse batch publication failed",
+                new RuntimeException(new java.net.SocketTimeoutException("Read timed out")))));
+            assertFalse(ClickHouseRowSink.inTransit(new SQLException("ClickHouse batch partition has no surviving"
+                + " commit evidence")));
+            SQLException both = new SQLException("failed", new ServerException("Code: 241. Memory limit"));
+            both.addSuppressed(new java.io.IOException("Failed to close the stream"));
+            assertFalse(ClickHouseRowSink.inTransit(both), "an answer of ClickHouse's decides");
+        }
     }
 
     @Nested

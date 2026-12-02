@@ -26,7 +26,9 @@ import net.deltik.mc.libreprotect.extension.migration.Row;
 import net.deltik.mc.libreprotect.extension.migration.RowSink;
 import net.deltik.mc.libreprotect.extension.migration.RowSource;
 import net.deltik.mc.libreprotect.extension.upstream.Capabilities;
+import net.deltik.mc.libreprotect.extension.upstream.Designs;
 import net.deltik.mc.libreprotect.extension.upstream.clickhouse.ClickHouseApi.Family;
+import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.UpstreamChanged;
 import net.deltik.mc.libreprotect.testutil.AssumeCapability;
 import org.junit.jupiter.api.BeforeEach;
@@ -145,8 +147,11 @@ class ClickHouseEndpointsTest {
                 assertThrows(SQLException.class, () -> source.readRanges("chat", columns, List.of(new long[]{1, 5})));
                 assertThrows(SQLException.class, () -> source.read("chat", columns, 0, 10));
 
+                // The high-water marks are read after the dataset, where CoreProtect isolates datasets
+                String highWater = Designs.CLICKHOUSE_DATASETS.isIn(Upstream.coreProtect()) ? "storage_metadata"
+                    : "max(batch_sequence)";
                 for (String query : List.of("FROM system.tables", "FROM system.columns", "SELECT count(), min(rowid)",
-                    "HAVING count() > 1", "max(batch_sequence)", "(rowid >= 1 AND rowid <= 5)")) {
+                    "HAVING count() > 1", highWater, "(rowid >= 1 AND rowid <= 5)")) {
                     List<RecordingClickHouse.Request> requests = clickHouse.requests(query);
                     assertFalse(requests.isEmpty(), query);
                     for (RecordingClickHouse.Request request : requests) {

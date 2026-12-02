@@ -260,9 +260,23 @@ class ClickHouseAbortTest {
                 return null;
             });
             assertTimeoutPreemptively(Duration.ofSeconds(5), sink::close);
-            // Another target can be prepared in the same data folder, so the aborted one let go
+            // Another target can be prepared in the same data folder, so the aborted one let go, once ClickHouse
+            // answers again where CoreProtect releases a lock on the namespace there as the target closes
             proxy.resume();
-            sink(server.config(), server.newPrefix()).prepare(Map.of());
+            String other = server.newPrefix();
+            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+                while (true) {
+                    try {
+                        sink(server.config(), other).prepare(Map.of());
+                        return;
+                    } catch (SQLException e) {
+                        if (!String.valueOf(e.getMessage()).contains("already has an active ClickHouse writer")) {
+                            throw e;
+                        }
+                        Thread.sleep(100);
+                    }
+                }
+            });
         }
 
         @Test

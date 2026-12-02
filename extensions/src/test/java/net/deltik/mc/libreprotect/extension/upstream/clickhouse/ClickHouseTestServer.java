@@ -239,7 +239,7 @@ final class ClickHouseTestServer implements AutoCloseable {
         row.put("batch_ordinal", 0);
         row.put("family", family);
         row.put("rowid", rowId);
-        row.putAll(stamps());
+        row.putAll(stamps(prefix));
         row.putAll(physical);
         StringBuilder columns = new StringBuilder("batch_id");
         StringBuilder values = new StringBuilder("generateUUIDv4()");
@@ -252,6 +252,31 @@ final class ClickHouseTestServer implements AutoCloseable {
     }
 
     /**
+     * Record a row ID high-water mark directly, as CoreProtect's writer does
+     * when rows are purged, for the namespace's dataset where CoreProtect
+     * isolates datasets.
+     */
+    void insertHighWater(String prefix, long batchSequence, String family, long rowId) throws SQLException {
+        Map<String, Object> row = new LinkedHashMap<>();
+        Map<String, Object> stamps = stamps(prefix);
+        if (stamps.containsKey("dataset_id")) {
+            row.put("dataset_id", stamps.get("dataset_id"));
+            row.put("producer_id", stamps.get("producer_id"));
+        }
+        row.put("batch_sequence", batchSequence);
+        row.put("family", family);
+        row.put("rowid", rowId);
+        StringBuilder columns = new StringBuilder("recorded_at");
+        StringBuilder values = new StringBuilder("now64(3)");
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            columns.append(", `").append(entry.getKey()).append('`');
+            values.append(", ").append(literal(entry.getValue()));
+        }
+        execute("INSERT INTO " + table(prefix, "retention_high_water") + " (" + columns + ") VALUES (" + values
+            + ")");
+    }
+
+    /**
      * Insert chat messages of 200 random printable characters each, with row
      * IDs from 1, directly as {@link #insertEvent} does. They don't
      * compress, so that streaming them takes a while.
@@ -259,7 +284,7 @@ final class ClickHouseTestServer implements AutoCloseable {
     void insertRandomChat(String prefix, int rows) throws SQLException {
         StringBuilder columns = new StringBuilder();
         StringBuilder values = new StringBuilder();
-        for (Map.Entry<String, Object> stamp : stamps().entrySet()) {
+        for (Map.Entry<String, Object> stamp : stamps(prefix).entrySet()) {
             columns.append(", `").append(stamp.getKey()).append('`');
             values.append(", ").append(literal(stamp.getValue()));
         }
@@ -274,19 +299,34 @@ final class ClickHouseTestServer implements AutoCloseable {
     /**
      * @return what CoreProtect's writer stamps on every row of the event
      *         table besides its data: its write version, which the table
-     *         requires where CoreProtect has a lookup index, or nothing
+     *         requires where CoreProtect has a lookup index, and the dataset
+     *         and producer of the namespace where CoreProtect isolates
+     *         datasets, or nothing
      */
-    private Map<String, Object> stamps() {
+    private Map<String, Object> stamps(String prefix) throws SQLException {
         if (!api.eventColumns().contains("write_version")) {
             return Map.of();
         }
+        Map<String, Object> stamps = new LinkedHashMap<>();
         try {
-            return Map.of("write_version",
+            stamps.put("write_version",
                 Upstream.coreProtect().type(Names.CLICKHOUSE_SCHEMA).intConstant("VERSION").getAsInt());
         } catch (Missing e) {
             throw new AssertionError("CoreProtect's event table has a write_version, but no write version to"
                 + " stamp: " + e.getMessage(), e);
         }
+        if (api.eventColumns().contains("dataset_id")) {
+            try (Connection connection = jdbc.openConnection(); Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery("SELECT toString(dataset_id), toString(producer_id)"
+                     + " FROM " + table(prefix, "storage_metadata") + " LIMIT 1")) {
+                if (!resultSet.next()) {
+                    throw new AssertionError("No dataset in " + prefix + "storage_metadata; create the schema first");
+                }
+                stamps.put("dataset_id", resultSet.getString(1));
+                stamps.put("producer_id", resultSet.getString(2));
+            }
+        }
+        return stamps;
     }
 
     /**

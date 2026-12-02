@@ -481,8 +481,7 @@ class ClickHouseRowSourceTest {
             chat.put("message", "kept");
             server.insertEvent(prefix, "chat", 7, chat);
             server.insertEvent(prefix, "block", 5_000_000_000L, block(1L, 1L, 1, 0, 0, 0, null, null));
-            server.execute("INSERT INTO " + server.table(prefix, "retention_high_water")
-                + " (batch_sequence, family, rowid, recorded_at) VALUES (5, 'chat', 900, now64(3))");
+            server.insertHighWater(prefix, 5, "chat", 900);
 
             assertEquals(OptionalLong.of(900), source.highWater("chat"));
             assertEquals(OptionalLong.of(5_000_000_000L), source.highWater("block"));

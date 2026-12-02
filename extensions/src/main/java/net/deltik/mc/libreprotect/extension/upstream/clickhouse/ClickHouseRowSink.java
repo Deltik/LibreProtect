@@ -24,6 +24,7 @@ import net.deltik.mc.libreprotect.extension.common.Engine;
 import net.deltik.mc.libreprotect.extension.migration.Row;
 import net.deltik.mc.libreprotect.extension.migration.RowSink;
 import net.deltik.mc.libreprotect.extension.migration.RowSource;
+import net.deltik.mc.libreprotect.extension.migration.TransientErrors;
 import net.deltik.mc.libreprotect.extension.upstream.Codecs;
 import net.deltik.mc.libreprotect.extension.upstream.clickhouse.ClickHouseApi.Config;
 import net.deltik.mc.libreprotect.extension.upstream.clickhouse.ClickHouseApi.Events;
@@ -33,6 +34,8 @@ import net.deltik.mc.libreprotect.extension.upstream.clickhouse.ClickHouseApi.Ta
 import net.deltik.mc.libreprotect.extension.upstream.clickhouse.ClickHouseApi.WriteBatch;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.UpstreamChanged;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -40,10 +43,15 @@ import java.sql.ResultSet;
 import java.sql.SQLDataException;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -83,10 +91,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * </ul>
  *
  * <p>Each call to {@link #write} is published before it returns, in batches of
- * at most {@value #MAX_BATCH_ROWS} rows. If publishing fails, calling
- * {@link #write} again publishes the same batch again, which ClickHouse
- * deduplicates, so a retry can't store rows twice. A retry must pass the
- * same rows: the sink republishes the batch it encoded the first time.
+ * at most {@value #MAX_BATCH_ROWS} rows, each of one partition of
+ * CoreProtect's event table. If publishing fails, calling {@link #write}
+ * again publishes the same batch again, which ClickHouse deduplicates, so a
+ * retry can't store rows twice. A retry must pass the same rows: the sink
+ * republishes the batch it encoded the first time. Later CoreProtects never
+ * insert a batch again after a failed attempt, and only complete one that
+ * ClickHouse holds all the rows of; there, once ClickHouse holds none of the
+ * failed batch and runs none of its inserts, the sink encodes the same rows
+ * in a new batch instead, at once if the insert failed on the way to
+ * ClickHouse, and such a failure is transient.
  *
  * <p>CoreProtect's writer retries a refused publication itself, for as long
  * as it chooses. The sink lets each publication retry for at most
@@ -111,6 +125,10 @@ final class ClickHouseRowSink implements RowSink {
      */
     static final Duration PUBLISH_LIMIT = Duration.ofMinutes(5);
 
+    /** How many times a batch is published at once, where the sink publishes it again (see publishPending) */
+    static final int REPUBLISH_ATTEMPTS = 3;
+    private static final long REPUBLISH_DELAY_MILLIS = 250;
+
     private final ClickHouseApi api;
     private final Config config;
     private final String databaseName;
@@ -127,6 +145,8 @@ final class ClickHouseRowSink implements RowSink {
     private volatile Target target;
     private volatile boolean handedOver;
     private volatile boolean aborted;
+    /** Set once {@link #abort()} started closing the prepared database in a thread of its own */
+    private volatile boolean releasing;
     private Pending pending;
     private boolean closed;
 
@@ -207,22 +227,23 @@ final class ClickHouseRowSink implements RowSink {
         try (Connection connection = connection()) {
             if (exists(connection, "event_data")) {
                 String events = physical("event_data");
-                // A table from before CoreProtect's lookup index has none of its columns, nor index rows
+                // A table from before CoreProtect's current schema lacks some of its columns, and its index rows
+                // are the batch receipt family's
                 boolean current = columns(connection, "event_data").containsAll(api.eventColumns());
-                Optional<String> dataFamily = current ? api.lookupIndexedFamily() : Optional.empty();
+                Optional<ClickHouseApi.LookupRows> lookup = current ? api.lookupRows() : Optional.empty();
                 List<String> counts = new ArrayList<>();
-                try (PreparedStatement statement = connection.prepareStatement("SELECT family, "
-                    + dataFamily.orElse("family") + " AS data_family, count() FROM " + events
-                    + " WHERE data_family != ? GROUP BY family, data_family"
-                    + " ORDER BY data_family, family != data_family")) {
+                try (PreparedStatement statement = connection.prepareStatement("SELECT "
+                    + lookup.map(ClickHouseApi.LookupRows::dataFamily).orElse("family") + " AS data_family, "
+                    + lookup.map(ClickHouseApi.LookupRows::indexRow).orElse("0") + " AS index_row, count() FROM "
+                    + events + " WHERE data_family != ? GROUP BY data_family, index_row"
+                    + " ORDER BY data_family, index_row")) {
                     statement.setString(1, api.batchReceiptFamily());
                     try (ResultSet resultSet = statement.executeQuery()) {
                         while (resultSet.next()) {
-                            String family = resultSet.getString(1);
-                            String data = resultSet.getString(2);
+                            String data = resultSet.getString(1);
+                            boolean index = resultSet.getBoolean(2);
                             long count = resultSet.getLong(3);
-                            String table = family.equals(data) ? family
-                                : data.isEmpty() ? "lookup index" : data + " lookup index";
+                            String table = !index ? data : data.isEmpty() ? "lookup index" : data + " lookup index";
                             counts.add(table + ": " + String.format(Locale.ROOT, "%,d", count)
                                 + (count == 1 ? " row" : " rows"));
                         }
@@ -291,7 +312,7 @@ final class ClickHouseRowSink implements RowSink {
         }
         synchronized (targetLock) {
             if (aborted) {
-                closeQuietly(initialized);
+                release(initialized);
                 requireNotAborted();
             }
             target = initialized;
@@ -336,23 +357,50 @@ final class ClickHouseRowSink implements RowSink {
             return;
         }
         Fingerprint fingerprint = new Fingerprint(table, columns, rows);
-        int start = 0;
+        List<List<Row>> batches = batches(family, columns, rows);
+        int next = 0;
         if (pending != null) {
             if (!pending.fingerprint.equals(fingerprint)) {
                 throw new IllegalStateException("The " + pending.fingerprint + " failed to be written to ClickHouse"
                     + " and must be written again before other rows");
             }
-            publishPending(prepared);
-            start = pending.end;
+            publishPending(prepared, family, table, columns, true);
+            next = pending.index + 1;
             pending = null;
         }
-        while (start < rows.size()) {
-            int end = Math.min(rows.size(), start + MAX_BATCH_ROWS);
-            pending = new Pending(fingerprint, encode(family, table, columns, rows.subList(start, end)), end);
-            publishPending(prepared);
+        for (; next < batches.size(); next++) {
+            pending = new Pending(fingerprint, next, batches.get(next));
+            publishPending(prepared, family, table, columns, false);
             pending = null;
-            start = end;
         }
+    }
+
+    /**
+     * Split the rows into batches of at most {@value #MAX_BATCH_ROWS}, each
+     * of one partition of CoreProtect's event table, in the order of their
+     * first rows: a batch inserts each of its partitions on its own, which
+     * ClickHouse stores whole or not at all, so a batch of one partition is
+     * all or nothing in ClickHouse. The same rows always give the same
+     * batches.
+     */
+    private static List<List<Row>> batches(Family family, List<String> columns, List<Row> rows) {
+        int time = columns.indexOf("time");
+        Map<Integer, List<List<Row>>> byPartition = new LinkedHashMap<>();
+        List<List<Row>> batches = new ArrayList<>();
+        for (Row row : rows) {
+            Object value = time < 0 || time >= row.values().length ? null : row.values()[time];
+            // A row without a time is refused as it's encoded, so its partition doesn't matter
+            int partition = value instanceof Number ? family.partition(((Number) value).longValue()) : 0;
+            List<List<Row>> ofPartition = byPartition.computeIfAbsent(partition, key -> new ArrayList<>());
+            List<Row> batch = ofPartition.isEmpty() ? null : ofPartition.get(ofPartition.size() - 1);
+            if (batch == null || batch.size() >= MAX_BATCH_ROWS) {
+                batch = new ArrayList<>();
+                ofPartition.add(batch);
+                batches.add(batch);
+            }
+            batch.add(row);
+        }
+        return batches;
     }
 
     /**
@@ -447,9 +495,9 @@ final class ClickHouseRowSink implements RowSink {
             if (!handedOver) {
                 deadline.abort();
                 Target prepared = target;
-                if (prepared != null) {
-                    // Also releases this installation's ClickHouse writer registration
-                    closeQuietly(prepared);
+                if (prepared != null && !releasing) {
+                    releasing = true;
+                    release(prepared);
                 }
             }
         }
@@ -469,6 +517,27 @@ final class ClickHouseRowSink implements RowSink {
     }
 
     /**
+     * Close a database that an abort leaves behind without waiting for
+     * ClickHouse. Closing it releases this installation's ClickHouse writer
+     * registration, but where CoreProtect locks the namespace for one
+     * installation, it first releases that lock in ClickHouse, which waits
+     * for the server. So its connections close first, ending what's in
+     * flight, and then it closes in a thread of its own, never in the one
+     * that aborts, which may be the server's as it stops. The lock stays with
+     * this installation, which takes it again when it opens the namespace.
+     */
+    private static void release(Target database) {
+        try {
+            database.abortConnections();
+        } catch (RuntimeException e) {
+            // Best effort; closing it still ends them, if later
+        }
+        Thread release = new Thread(() -> closeQuietly(database), "LibreProtect ClickHouse target release");
+        release.setDaemon(true);
+        release.start();
+    }
+
+    /**
      * Close the sink's connections and readers, and the prepared database
      * unless {@link #handOver()} gave it away. Closing it releases this
      * installation's ClickHouse writer registration.
@@ -481,7 +550,9 @@ final class ClickHouseRowSink implements RowSink {
         closed = true;
         List<Exception> failures = new ArrayList<>();
         if (pending != null) {
-            pending.batch.close();
+            if (pending.batch != null) {
+                pending.batch.close();
+            }
             pending = null;
         }
         for (ClickHouseRowSource reader : readers) {
@@ -491,7 +562,7 @@ final class ClickHouseRowSink implements RowSink {
                 failures.add(e);
             }
         }
-        if (target != null && !handedOver) {
+        if (target != null && !handedOver && !releasing) {
             try {
                 target.close();
             } catch (SQLException | RuntimeException e) {
@@ -595,10 +666,145 @@ final class ClickHouseRowSink implements RowSink {
         return converted;
     }
 
-    private void publishPending(Target prepared) throws SQLException {
-        WriteBatch batch = pending.batch;
-        publish("the " + pending.fingerprint, () -> prepared.publish(batch));
-        batch.close();
+    /**
+     * Publish the pending batch, encoding it first if it isn't, and close it
+     * once published.
+     *
+     * <p>Where CoreProtect never inserts a batch again after a failed attempt
+     * (see {@link #state}), a batch that ClickHouse holds none of is encoded
+     * again and published as a new batch, and one that ClickHouse holds, or
+     * still inserts, is published again, which completes it: at once, up to
+     * {@value #REPUBLISH_ATTEMPTS} times, if the insert failed on the way,
+     * or the caller is retrying; never for what ClickHouse itself refused,
+     * which a new batch would only repeat, until the caller retries.
+     *
+     * @param retrying whether the caller writes the rows again after a failure
+     */
+    private void publishPending(Target prepared, Family family, String table, List<String> columns, boolean retrying)
+        throws SQLException {
+        SQLException earlier = null;
+        for (int attempt = 1; ; attempt++) {
+            if (pending.batch == null) {
+                pending.batch = encode(family, table, columns, pending.rows);
+            }
+            WriteBatch batch = pending.batch;
+            try {
+                publish("the " + pending.fingerprint, () -> prepared.publish(batch));
+                batch.close();
+                return;
+            } catch (SQLException e) {
+                if (earlier != null) {
+                    e.addSuppressed(earlier);
+                }
+                if (e instanceof PublishDeadline.ExpiredException) {
+                    throw e;
+                }
+                State state = state(batch, e);
+                if (state == State.ABSENT) {
+                    batch.close();
+                    pending.batch = null;
+                }
+                boolean inTransit = inTransit(e);
+                boolean again = attempt < REPUBLISH_ATTEMPTS && (state == State.HELD || state == State.INSERTING
+                    || state == State.ABSENT && (inTransit || retrying));
+                if (!again) {
+                    boolean transientFailure = state == State.HELD || state == State.INSERTING || inTransit;
+                    throw transientFailure && !TransientErrors.isTransient(e) ? new SQLTransientException(
+                        e.getMessage(), e.getSQLState(), e.getErrorCode(), e) : e;
+                }
+                earlier = e;
+                pauseBeforeRepublishing(attempt);
+            }
+        }
+    }
+
+    /** What ClickHouse has of a batch whose publication failed */
+    private enum State {
+        /** LibreProtect can't tell, as with older CoreProtects, which publish the same batch again themselves */
+        UNKNOWN,
+        /** ClickHouse still runs an insert of it, which may yet store it */
+        INSERTING,
+        /** ClickHouse holds its rows: being of one partition, all of them */
+        HELD,
+        /** ClickHouse holds none of it and runs no insert of it */
+        ABSENT
+    }
+
+    /**
+     * Where CoreProtect never inserts a batch again after a failed attempt,
+     * find out what ClickHouse has of it: first the inserts, so that one that
+     * ends between the two checks still shows in the rows.
+     */
+    private State state(WriteBatch batch, SQLException failure) {
+        Optional<ClickHouseApi.Identity> identity = batch.identity();
+        if (identity.isEmpty()) {
+            return State.UNKNOWN;
+        }
+        try (Connection connection = connection()) {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT count() FROM system.processes"
+                + " WHERE startsWith(query_id, ?)")) {
+                statement.setString(1, identity.get().id() + "-");
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    resultSet.next();
+                    if (resultSet.getLong(1) > 0) {
+                        return State.INSERTING;
+                    }
+                }
+            }
+            try (PreparedStatement statement = connection.prepareStatement("SELECT count() FROM "
+                + physical("event_data") + " WHERE batch_sequence = ? AND batch_id = toUUID(?)")) {
+                statement.setLong(1, identity.get().sequence());
+                statement.setString(2, identity.get().id().toString());
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    resultSet.next();
+                    return resultSet.getLong(1) > 0 ? State.HELD : State.ABSENT;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            failure.addSuppressed(e);
+            return State.UNKNOWN;
+        }
+    }
+
+    /**
+     * @return whether the publication failed on the way to ClickHouse, such
+     *         as when the connection broke, rather than with an answer of
+     *         ClickHouse's, such as a refusal, or a server that didn't answer
+     *         within CoreProtect's timeouts, which a repeated attempt would
+     *         only repeat; CoreProtect attaches its failed insert to the
+     *         failure of its check of the batch
+     */
+    static boolean inTransit(Throwable failure) {
+        boolean broken = false;
+        Deque<Throwable> pending = new ArrayDeque<>();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        pending.add(failure);
+        while (!pending.isEmpty()) {
+            Throwable current = pending.poll();
+            if (!seen.add(current)) {
+                continue;
+            }
+            if (current.getClass().getSimpleName().equals("ServerException") || current instanceof SocketTimeoutException) {
+                return false;
+            }
+            broken |= current instanceof IOException;
+            if (current.getCause() != null) {
+                pending.add(current.getCause());
+            }
+            Collections.addAll(pending, current.getSuppressed());
+        }
+        return broken;
+    }
+
+    private void pauseBeforeRepublishing(int attempt) throws SQLException {
+        try {
+            Thread.sleep(REPUBLISH_DELAY_MILLIS << (attempt - 1));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SQLNonTransientConnectionException("Writing ClickHouse stopped because the thread was"
+                + " interrupted", e);
+        }
+        requireNotAborted();
     }
 
     /**
@@ -611,8 +817,11 @@ final class ClickHouseRowSink implements RowSink {
         } catch (PublishDeadline.ExpiredException e) {
             throw e;
         } catch (SQLException e) {
-            throw new SQLException("Failed to write " + what + " to ClickHouse: " + describe(e), e.getSQLState(),
-                e.getErrorCode(), e);
+            String message = "Failed to write " + what + " to ClickHouse: " + describe(e);
+            // Such as the version row or the marks, which go in a new batch each time
+            throw inTransit(e) && !TransientErrors.isTransient(e)
+                ? new SQLTransientException(message, e.getSQLState(), e.getErrorCode(), e)
+                : new SQLException(message, e.getSQLState(), e.getErrorCode(), e);
         }
     }
 
@@ -795,14 +1004,16 @@ final class ClickHouseRowSink implements RowSink {
      */
     private static final class Pending {
         private final Fingerprint fingerprint;
-        private final WriteBatch batch;
-        /** The index after the batch's last row among the rows of the call */
-        private final int end;
+        /** The batch's index among the batches of the call's rows */
+        private final int index;
+        private final List<Row> rows;
+        /** {@code null} until encoded, and again once ClickHouse holds none of it, to encode it again */
+        private WriteBatch batch;
 
-        Pending(Fingerprint fingerprint, WriteBatch batch, int end) {
+        Pending(Fingerprint fingerprint, int index, List<Row> rows) {
             this.fingerprint = fingerprint;
-            this.batch = batch;
-            this.end = end;
+            this.index = index;
+            this.rows = rows;
         }
     }
 }

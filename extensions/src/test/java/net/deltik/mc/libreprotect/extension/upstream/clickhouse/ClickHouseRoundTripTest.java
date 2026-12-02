@@ -197,7 +197,8 @@ class ClickHouseRoundTripTest {
     }
 
     @Test
-    @DisplayName("should write a failed batch again, not a second copy, when the write is retried")
+    @DisplayName("should write a failed batch again, not a second copy, when the write is retried, or the same rows in"
+        + " a new batch where CoreProtect never inserts one again, once ClickHouse holds none of the failed one")
     void retry() throws Exception {
         ClickHouseRowSink sink = sink();
         sink.prepare(fixture.highWater);
@@ -220,9 +221,14 @@ class ClickHouseRoundTripTest {
 
         assertEquals(rows.size(), server.queryLong("SELECT count() FROM " + server.table(prefix, "chat")));
         assertEquals(1, server.queryLong("SELECT uniqExact(batch_sequence) FROM " + events + " WHERE family = 'chat'"));
-        assertEquals(server.queryLong("SELECT max(batch_sequence) FROM " + events + " WHERE family = 'database_lock'")
-            + 1, server.queryLong("SELECT any(batch_sequence) FROM " + events + " WHERE family = 'chat'"),
-            "the batch encoded for the failed write");
+        long failed = server.queryLong("SELECT max(batch_sequence) FROM " + events + " WHERE family = 'database_lock'")
+            + 1;
+        long written = server.queryLong("SELECT any(batch_sequence) FROM " + events + " WHERE family = 'chat'");
+        if (Designs.CLICKHOUSE_DATASETS.isIn(Upstream.coreProtect())) {
+            assertTrue(written > failed, "a batch encoded after the failed one: " + written);
+        } else {
+            assertEquals(failed, written, "the batch encoded for the failed write");
+        }
     }
 
     @Test

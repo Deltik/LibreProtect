@@ -28,6 +28,7 @@ import net.deltik.mc.libreprotect.extension.upstream.Flags;
 import net.deltik.mc.libreprotect.extension.upstream.Names;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Choice;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Creator;
+import net.deltik.mc.libreprotect.extension.upstream.reflect.InstanceField;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.InstanceMethod;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Missing;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.StaticField;
@@ -51,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
@@ -111,6 +113,10 @@ public final class ClickHouseApi {
     private final Bound fromTableName;
     private final Bound qualified;
     private final Bound readRemote;
+    /** Where CoreProtect isolates datasets ({@link Designs#CLICKHOUSE_DATASETS}), and otherwise {@code null} */
+    private final Bound loadStorageIdentity;
+    private final Bound datasetId;
+    private final Bound producerId;
     private final Bound compatibilityRowId;
     /** What only a writer has, or {@code null} for reads */
     private final Writer writer;
@@ -146,11 +152,34 @@ public final class ClickHouseApi {
             String.class, String.class), String.class, String.class, String.class);
 
         UpstreamClass marks = upstream.type(Names.CLICKHOUSE_HIGH_WATER_MARKS);
-        StaticMethod<?, ?> remote = upstream.type(Names.CLICKHOUSE_STARTUP_RECONCILER).staticMethod("readRemote",
-            marks.type(), Connection.class, String.class, String.class);
-        upstream.relyOn("reads the largest row ID that ClickHouse recorded for each table, purged rows included,"
-            + " which CoreProtect continues after", remote);
-        readRemote = bind(remote, Object.class, Connection.class, String.class, String.class);
+        UpstreamClass reconciler = upstream.type(Names.CLICKHOUSE_STARTUP_RECONCILER);
+        if (Designs.CLICKHOUSE_DATASETS.isIn(upstream)) {
+            StaticMethod<?, ?> remote = reconciler.staticMethod("readRemote", marks.type(), Connection.class,
+                String.class, String.class, UUID.class, UUID.class);
+            upstream.relyOn("reads the largest row ID that ClickHouse recorded for each table of a dataset, purged"
+                + " rows included, which CoreProtect continues after when its producer opens the namespace, and"
+                + " refuses a namespace that another dataset or producer wrote", remote);
+            readRemote = bind(remote, Object.class, Connection.class, String.class, String.class, UUID.class,
+                UUID.class);
+            UpstreamClass identity = upstream.type(Names.CLICKHOUSE_STORAGE_IDENTITY);
+            StaticMethod<?, ?> load = identity.staticMethod("load", identity.type(), Connection.class, String.class,
+                String.class);
+            upstream.relyOn("reads the dataset of a namespace and its producer from its storage metadata, as"
+                + " CoreProtect does when it opens a namespace that has them, or gives null for one without any",
+                load);
+            loadStorageIdentity = bind(load, Object.class, Connection.class, String.class, String.class);
+            datasetId = bind(identity.method("getDatasetId", UUID.class), UUID.class);
+            producerId = bind(identity.method("getProducerId", UUID.class), UUID.class);
+        } else {
+            StaticMethod<?, ?> remote = reconciler.staticMethod("readRemote", marks.type(), Connection.class,
+                String.class, String.class);
+            upstream.relyOn("reads the largest row ID that ClickHouse recorded for each table, purged rows included,"
+                + " which CoreProtect continues after", remote);
+            readRemote = bind(remote, Object.class, Connection.class, String.class, String.class);
+            loadStorageIdentity = null;
+            datasetId = null;
+            producerId = null;
+        }
         compatibilityRowId = bind(marks.method("getCompatibilityRowId", long.class, familyType), long.class,
             Object.class);
 
@@ -264,12 +293,49 @@ public final class ClickHouseApi {
 
     /**
      * @return the row ID high-water marks that CoreProtect would start from
-     *         on this database
+     *         on this database, of the dataset that it holds where CoreProtect
+     *         isolates datasets
+     * @throws SQLException if the namespace has no dataset, or another
+     *                      dataset or producer wrote in it too
      */
     public HighWaterMarks readHighWaterMarks(Connection connection, String database, String prefix)
         throws SQLException {
+        if (loadStorageIdentity == null) {
+            try {
+                return new HighWaterMarks(this, (Object) readRemote.get().invokeExact(connection, database, prefix));
+            } catch (SQLException e) {
+                throw e;
+            } catch (Throwable e) {
+                throw readRemote.unexpected(e);
+            }
+        }
+        Object identity;
         try {
-            return new HighWaterMarks(this, (Object) readRemote.get().invokeExact(connection, database, prefix));
+            identity = (Object) loadStorageIdentity.get().invokeExact(connection, database, prefix);
+        } catch (SQLException e) {
+            throw e;
+        } catch (Throwable e) {
+            throw loadStorageIdentity.unexpected(e);
+        }
+        if (identity == null) {
+            throw new SQLException("ClickHouse database '" + database + "' has no CoreProtect storage metadata with"
+                + " table prefix '" + prefix + "'");
+        }
+        UUID dataset;
+        try {
+            dataset = (UUID) datasetId.get().invokeExact(identity);
+        } catch (Throwable e) {
+            throw datasetId.unexpected(e);
+        }
+        UUID producer;
+        try {
+            producer = (UUID) producerId.get().invokeExact(identity);
+        } catch (Throwable e) {
+            throw producerId.unexpected(e);
+        }
+        try {
+            return new HighWaterMarks(this, (Object) readRemote.get().invokeExact(connection, database, prefix,
+                dataset, producer));
         } catch (SQLException e) {
             throw e;
         } catch (Throwable e) {
@@ -278,8 +344,12 @@ public final class ClickHouseApi {
     }
 
     /**
-     * Open a ClickHouse database as CoreProtect does: create its schema, and
-     * register as the single ClickHouse writer of the control directory.
+     * Open a ClickHouse database as CoreProtect opens its own with
+     * {@code database-lock} on, which migrations need: create its schema,
+     * register as the single ClickHouse writer of the control directory, and
+     * where CoreProtect has one, take the namespace's catalog lock for this
+     * installation, as CoreProtect holds it on the database once it takes it
+     * over.
      *
      * @throws IllegalArgumentException for a prefix that isn't a plain identifier
      */
@@ -327,24 +397,65 @@ public final class ClickHouseApi {
 
     /**
      * @return the family of the rows that record which batches CoreProtect
-     *         published, which aren't CoreProtect data, and of the rows of
-     *         its lookup index where it has one, which are (see
-     *         {@link #lookupIndexedFamily})
+     *         published, which aren't CoreProtect data; on some
+     *         CoreProtects, also of the rows of its lookup index, which are
+     *         (see {@link #lookupRows})
      */
     public String batchReceiptFamily() {
         return writer().batchReceiptFamily.get();
     }
 
     /**
-     * @return CoreProtect's SQL expression of the table whose data a row of
-     *         the event table is, over that table's columns: its family,
-     *         except for a row of CoreProtect's lookup index, which is data
-     *         of the table that it indexes, since CoreProtect's lookups read
-     *         it as such; empty where CoreProtect has no lookup index
+     * @return how to tell the rows of CoreProtect's event table apart where
+     *         it has a lookup index, and empty where it has none
      */
-    public Optional<String> lookupIndexedFamily() {
-        StaticMethod<String, RuntimeException> expression = writer().logicalFamily;
-        return expression.exists() ? Optional.of(expression.call()) : Optional.empty();
+    public Optional<LookupRows> lookupRows() {
+        Writer writer = writer();
+        if (writer.indexRowsByKind) {
+            // A row that says whether the index is open is the version family's, and data of no table
+            String receipts = "'" + writer.batchReceiptFamily.get().replace("\\", "\\\\").replace("'", "\\'")
+                + "'";
+            return Optional.of(new LookupRows("if(lookup_kind = 3, " + receipts + ", family)",
+                "lookup_kind IN (1, 2)"));
+        }
+        StaticMethod<String, RuntimeException> expression = writer.logicalFamily;
+        if (!expression.exists()) {
+            return Optional.empty();
+        }
+        String family = expression.call();
+        return Optional.of(new LookupRows(family, "family != " + family));
+    }
+
+    /**
+     * How to tell the rows of CoreProtect's event table apart where it has a
+     * lookup index, as SQL expressions over the table's columns.
+     */
+    public static final class LookupRows {
+        private final String dataFamily;
+        private final String indexRow;
+
+        LookupRows(String dataFamily, String indexRow) {
+            this.dataFamily = dataFamily;
+            this.indexRow = indexRow;
+        }
+
+        /**
+         * @return the table whose data a row is: its family, except that a
+         *         row of the lookup index is data of the table that it
+         *         indexes, since CoreProtect's lookups read it as such, or of
+         *         none, '', if CoreProtect doesn't say which; rows that aren't
+         *         data of any table are under {@link #batchReceiptFamily()}
+         */
+        public String dataFamily() {
+            return dataFamily;
+        }
+
+        /**
+         * @return whether a row is a row of the lookup index
+         */
+        public String indexRow() {
+            return indexRow;
+        }
     }
 
     /**
@@ -362,10 +473,14 @@ public final class ClickHouseApi {
 
     /**
      * @return CoreProtect's internal database version, as ClickHouse records
-     *         it, such as {@code 2.24.1}
+     *         it, such as {@code 2.24.1}, with its pre-release where
+     *         CoreProtect has build versions, such as {@code 2.25.0-dev}
      */
     public String coreVersion() {
         Writer writer = writer();
+        if (writer.buildVersion.exists()) {
+            return writer.buildVersionDisplay.call(writer.buildVersion.call());
+        }
         Integer[] version;
         try {
             version = (Integer[]) writer.internalVersion.get().invokeExact();
@@ -453,19 +568,39 @@ public final class ClickHouseApi {
         final Bound ensureCoreData;
         final Bound openConnection;
         final Bound close;
+        /** The database's own connections, which {@link Target#abortConnections} closes first */
+        final InstanceField databasePools;
+        final InstanceField databaseClient;
+        final Bound closeClient;
         final Bound events;
+        /**
+         * Where CoreProtect never inserts a failed batch again ({@link Designs#CLICKHOUSE_DATASETS}), its identity,
+         * and otherwise {@code null}
+         */
+        final Bound batchIdentity;
+        final Bound batchSequence;
+        final Bound batchId;
         final Bound closeBatch;
         final Bound addCompatibilityRow;
         final Bound addDatabaseLockVersion;
         final Bound eventCount;
         final Bound compatibilityColumn;
+        final Bound partition;
         final StaticField eventColumnList;
         final StaticField eventColumnTypeList;
         final Supplier<String> batchReceiptFamily;
-        /** Absent where CoreProtect has no lookup index, as are the others of it */
+        /**
+         * Absent where CoreProtect has no lookup index, as is the other of it, and {@code null} where index
+         * rows are under the family of the table that they index
+         */
         final StaticMethod<String, RuntimeException> logicalFamily;
         final StaticMethod<String, RuntimeException> lookupIndexReady;
+        /** Whether index rows are under the family of the table that they index, with their lookup_kind */
+        final boolean indexRowsByKind;
         final Bound internalVersion;
+        /** Where CoreProtect has build versions ({@link Designs#BUILD_VERSIONS}), its own, and otherwise absent */
+        final StaticMethod<?, RuntimeException> buildVersion;
+        final InstanceMethod<String, RuntimeException> buildVersionDisplay;
         final StaticField path;
         final IntSupplier incompleteStatus;
         final IntSupplier inactiveStatus;
@@ -481,11 +616,20 @@ public final class ClickHouseApi {
             UpstreamClass writeBatch = upstream.type(Names.CLICKHOUSE_WRITE_BATCH);
             UpstreamClass eventBatch = upstream.type(Names.CLICKHOUSE_EVENT_BATCH);
 
+            boolean datasets = Designs.CLICKHOUSE_DATASETS.isIn(upstream);
             StaticMethod<?, ?> open = database.staticMethod("initialize", databaseType, configType, String.class,
                 Path.class);
-            upstream.relyOn("creates CoreProtect's ClickHouse schema, after checking the server's version and"
-                + " database engine, and registers the database as the single writer of the control directory",
-                open);
+            // Migrations need database-lock, with which CoreProtect takes the catalog lock on its own database too
+            upstream.relyOn(datasets
+                    ? "creates CoreProtect's ClickHouse schema, after checking the server's version and database"
+                    + " engine, upgrades a namespace from before, registers the database as the single writer of the"
+                    + " control directory, and takes the namespace's catalog lock for the installation, which only it"
+                    + " can write while it holds, as CoreProtect does with database-lock on; closing the database"
+                    + " releases it; it refuses a namespace whose lock row marks an unfinished migration, or that"
+                    + " another server marked active within 15 seconds unless the installation held its catalog lock"
+                    + " already"
+                    : "creates CoreProtect's ClickHouse schema, after checking the server's version and database"
+                    + " engine, and registers the database as the single writer of the control directory", open);
             initialize = bind(open, Object.class, Object.class, String.class, Path.class);
             newWriteBatch = bind(database.method("newWriteBatch", writeBatch.type()), Object.class);
             publish = bind(database.method("publish", Object.class, writeBatch.type()), Object.class, Object.class);
@@ -495,7 +639,23 @@ public final class ClickHouseApi {
                 String.class);
             openConnection = bind(database.method("openConnection", Connection.class), Connection.class);
             close = bind(database.method("close", void.class), void.class);
+            UpstreamClass nativeClient = upstream.type(Names.CLICKHOUSE_NATIVE_CLIENT);
+            databasePools = database.field("jdbc", upstream.type(Names.CLICKHOUSE_JDBC).type());
+            databaseClient = database.field("nativeClient", nativeClient.type());
+            closeClient = bind(nativeClient.method("close", void.class), void.class);
+            upstream.relyOn("closes its client, which aborts the inserts in flight", Names.CLICKHOUSE_NATIVE_CLIENT,
+                "close()V");
             events = bind(writeBatch.method("events", eventBatch.type()), Object.class);
+            if (datasets) {
+                UpstreamClass identity = upstream.type(Names.CLICKHOUSE_BATCH_IDENTITY);
+                batchIdentity = bind(writeBatch.method("getIdentity", identity.type()), Object.class);
+                batchSequence = bind(identity.method("getBatchSequence", long.class), long.class);
+                batchId = bind(identity.method("getBatchId", UUID.class), UUID.class);
+            } else {
+                batchIdentity = null;
+                batchSequence = null;
+                batchId = null;
+            }
             closeBatch = bind(writeBatch.method("close", void.class), void.class);
             addCompatibilityRow = bind(eventBatch.method("addCompatibilityRow", void.class, familyType, long.class,
                 Map.class), void.class, Object.class, long.class, Map.class);
@@ -507,15 +667,33 @@ public final class ClickHouseApi {
                 String.class), String.class, Object.class, String.class);
 
             UpstreamClass schema = upstream.type(Names.CLICKHOUSE_SCHEMA);
+            StaticMethod<?, ?> partitionOf = schema.staticMethod("eventPartitionId", int.class, familyType, int.class);
+            upstream.relyOn("puts each row of a table that CoreProtect purges in the event table's partition of its"
+                + " time's month, and the rows of the other tables in partition 0, as a batch inserts them, one"
+                + " insert per partition, which ClickHouse stores whole or not at all", partitionOf);
+            partition = bind(partitionOf, int.class, Object.class, int.class);
             eventColumnList = schema.staticField("EVENT_COLUMNS", List.class);
             eventColumnTypeList = schema.staticField("EVENT_COLUMN_TYPES", List.class);
             batchReceiptFamily = schema.stringConstant("BATCH_RECEIPT_FAMILY", BATCH_RECEIPT_FAMILY);
             UpstreamClass lookupIndex = upstream.typeIfPresent(Names.CLICKHOUSE_LOOKUP_INDEX);
-            logicalFamily = lookupIndex.staticMethodSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "logicalFamily",
-                String.class);
+            // Index rows keep the family of the table that they index once datasets are isolated
+            indexRowsByKind = datasets && Designs.CLICKHOUSE_LOOKUP_INDEX.isIn(upstream);
+            logicalFamily = indexRowsByKind ? null
+                : lookupIndex.staticMethodSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "logicalFamily", String.class);
             lookupIndexReady = lookupIndex.staticMethodSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "ready", String.class,
                 String.class);
-            if (logicalFamily.exists()) {
+            if (indexRowsByKind) {
+                upstream.relyOn("keeps each index row under the family of the table that it indexes, with"
+                    + " lookup_kind 1, or 2 for a state update, beside each row of the tables that CoreProtect's"
+                    + " lookups by player read through the index, so that those lookups find the rows that a"
+                    + " migration copied too", Names.CLICKHOUSE_LOOKUP_INDEX,
+                    "append(Lnet/coreprotect/database/clickhouse/ClickHouseRowBinaryBuffer;"
+                        + Names.descriptor(Names.CLICKHOUSE_FAMILY) + "IIZ)Z");
+                upstream.relyOn("records whether the lookup index is open in rows of the version family with"
+                    + " lookup_kind 3, which aren't CoreProtect data, and which the views leave out",
+                    Names.CLICKHOUSE_LOOKUP_INDEX, "setReady(Ljava/sql/Connection;Ljava/lang/String;Ljava/util/UUID;"
+                        + "Ljava/util/UUID;Ljava/util/UUID;Z)V");
+            } else if (logicalFamily.exists()) {
                 upstream.relyOn("gives the family of each row of the event table, or for a row of the lookup index,"
                     + " the family of the table that it indexes, as CoreProtect's lookups read it, which is how a"
                     + " sink tells CoreProtect data from batch receipts", logicalFamily);
@@ -524,6 +702,19 @@ public final class ClickHouseApi {
                 upstream.relyOn("is 1 while CoreProtect's lookups read the lookup index, and 0 while any"
                     + " installation's purge or schema upgrade that didn't complete keeps it closed, which a sink"
                     + " counts as CoreProtect data", lookupIndexReady);
+            }
+            UpstreamClass version = upstream.typeIfPresent(Names.BUILD_VERSION);
+            Class<?> versionType = version.exists() ? version.type() : Object.class;
+            buildVersion = upstream.typeIfPresent(Names.PATCH).staticMethodSince(Designs.BUILD_VERSIONS,
+                "currentPluginBuildVersion", versionType);
+            if (buildVersion.exists()) {
+                buildVersionDisplay = version.method("display", String.class);
+                upstream.relyOn("gives CoreProtect's own version as it records it in its database, its internal"
+                    + " version with its pre-release, such as 2.25.0-dev, which it compares with the database's,"
+                    + " a pre-release lower than its release, and which Database.initializeClickHouse writes in"
+                    + " ClickHouse's version row", buildVersion);
+            } else {
+                buildVersionDisplay = null;
             }
             internalVersion = bind(upstream.type(Names.VERSION_UTILS).staticMethod("getInternalPluginVersion",
                 Integer[].class), Integer[].class);
@@ -566,6 +757,7 @@ public final class ClickHouseApi {
          * relies on, by the methods that hold it
          */
         private static void relyOnWriter(Upstream upstream) throws Missing {
+            boolean datasets = Designs.CLICKHOUSE_DATASETS.isIn(upstream);
             String batch = Names.descriptor(Names.CLICKHOUSE_WRITE_BATCH);
             String identity = Names.descriptor(Names.CLICKHOUSE_BATCH_IDENTITY);
             String family = Names.descriptor(Names.CLICKHOUSE_FAMILY);
@@ -573,11 +765,19 @@ public final class ClickHouseApi {
                 + " file lock", Names.CLICKHOUSE_WRITER_REGISTRATION, "acquire()V");
             upstream.relyOn("releases the file lock, so that another writer can register",
                 Names.CLICKHOUSE_WRITER_REGISTRATION, "close()V");
-            upstream.relyOn("releases the writer registration and closes the database's connections",
-                Names.CLICKHOUSE_DATABASE, "close()V");
+            upstream.relyOn("releases the writer registration and closes the database's connections, in jdbc and"
+                + " nativeClient; on later builds, it first marks its lock row inactive if it had marked it active,"
+                + " then releases the namespace's catalog lock in ClickHouse, both waiting for the server unless the"
+                + " connections are closed already, and goes on to the rest when they fail", Names.CLICKHOUSE_DATABASE,
+                "close()V");
             // However long these retry, PublishDeadline bounds it, by interrupting them
-            upstream.relyOn("publishes each partition of a batch once, so a batch published again after a failure"
-                + " isn't stored twice; stops retrying a refused partition when the thread is interrupted",
+            upstream.relyOn(datasets
+                    ? "publishes each partition of a batch once: after an attempt failed, it only completes a"
+                    + " partition that ClickHouse holds all the rows of, and never inserts one again, so that a"
+                    + " sink encodes the rows in a new batch once ClickHouse holds none of the failed batch and runs"
+                    + " none of its inserts; stops retrying a refused partition when the thread is interrupted"
+                    : "publishes each partition of a batch once, so a batch published again after a failure isn't"
+                    + " stored twice; stops retrying a refused partition when the thread is interrupted",
                 Names.CLICKHOUSE_BATCH_PUBLISHER,
                 "publish(" + batch + ")" + Names.descriptor(Names.CLICKHOUSE_BATCH_RECEIPT));
             upstream.relyOn("records row ID high-water marks in retention_high_water, where readRemote finds them"
@@ -588,8 +788,12 @@ public final class ClickHouseApi {
                 "pauseBeforeRetry(ILjava/lang/String;)V");
             upstream.relyOn("gives an insert CoreProtect's 5-minute socket timeout, so one in flight ends by itself",
                 Names.CLICKHOUSE_NATIVE_CLIENT, "<init>(" + Names.descriptor(Names.CLICKHOUSE_JDBC_CONFIG) + ")V");
-            upstream.relyOn("sends each insert with a deduplication token of its batch, so ClickHouse ignores one"
-                + " repeated after a failure", Names.CLICKHOUSE_NATIVE_CLIENT, "insert(Ljava/lang/String;"
+            upstream.relyOn(datasets
+                    ? "sends each insert with a deduplication token of its batch, and synchronously, under a query ID"
+                    + " of the batch's ID, a dash and the stream, which a sink looks for among the queries that"
+                    + " ClickHouse runs"
+                    : "sends each insert with a deduplication token of its batch, so ClickHouse ignores one repeated"
+                    + " after a failure", Names.CLICKHOUSE_NATIVE_CLIENT, "insert(Ljava/lang/String;"
                 + "Ljava/util/List;Ljava/io/InputStream;" + identity + "Ljava/lang/String;)V");
             upstream.relyOn("defines the columns of the event table, among them family and rowid, and of"
                 + " identity_reservation, among them sequence", Names.CLICKHOUSE_SCHEMA, "<clinit>()V");
@@ -598,13 +802,21 @@ public final class ClickHouseApi {
                 + " CoreProtect has a lookup index, it also stamps the row with CoreProtect's write version, refusing"
                 + " one of the caller's, and indexes the row for CoreProtect's lookups",
                 Names.CLICKHOUSE_EVENT_BATCH, "addCompatibilityRow(" + family + "JLjava/util/Map;)V");
-            upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "adds an index row, under the batch receipt family,"
-                + " beside each row of the tables that CoreProtect's lookups by player read through the index, so"
-                + " that those lookups find the rows that a migration copied too", Names.CLICKHOUSE_LOOKUP_INDEX,
-                "append(Lnet/coreprotect/database/clickhouse/ClickHouseRowBinaryBuffer;" + family + "IZ)Z");
-            upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "numbers the tables that the lookup index indexes,"
-                + " and no other, so that only rows of those tables get index rows", Names.CLICKHOUSE_LOOKUP_INDEX,
-                "familyCode(Ljava/lang/String;)I");
+            if (datasets) {
+                // Where index rows keep their table's family, the writer relies on append as Writer does
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "indexes the tables that CoreProtect's lookups"
+                    + " by player read through the index, and no other, so that only rows of those tables get index"
+                    + " rows", Names.CLICKHOUSE_LOOKUP_INDEX, "indexed(" + family + ")Z");
+            } else {
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "adds an index row, under the batch receipt"
+                    + " family, beside each row of the tables that CoreProtect's lookups by player read through the"
+                    + " index, so that those lookups find the rows that a migration copied too",
+                    Names.CLICKHOUSE_LOOKUP_INDEX, "append(Lnet/coreprotect/database/clickhouse/"
+                        + "ClickHouseRowBinaryBuffer;" + family + "IZ)Z");
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "numbers the tables that the lookup index"
+                    + " indexes, and no other, so that only rows of those tables get index rows",
+                    Names.CLICKHOUSE_LOOKUP_INDEX, "familyCode(Ljava/lang/String;)I");
+            }
             upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "has CoreProtect's lookups by player read a table's"
                 + " rows from its index rows alone while the index is open, and from the events while it's closed,"
                 + " so that they find what a migration copied, and index rows without events too",
@@ -615,7 +827,8 @@ public final class ClickHouseApi {
             String reservation = Names.descriptor(Names.CLICKHOUSE_IDENTITY_RESERVATION);
             upstream.relyOn("starts each table's row IDs after its high-water mark when a database opens, and after"
                 + " every row ID observed since, such as a mark or a copied row's", Names.CLICKHOUSE_IDENTITY_ALLOCATOR,
-                "<init>(Ljava/util/UUID;" + reservation + Names.descriptor(Names.CLICKHOUSE_HIGH_WATER_MARKS) + ")V",
+                "<init>(Ljava/util/UUID;" + (datasets ? "Ljava/util/UUID;" : "") + reservation
+                    + Names.descriptor(Names.CLICKHOUSE_HIGH_WATER_MARKS) + ")V",
                 "nextRowId(" + family + ")J", "observeRowId(" + family + "J)V");
             upstream.relyOn("reserves the next row IDs of a table above every one observed",
                 Names.CLICKHOUSE_IDENTITY_RESERVATION, "next(Ljava/lang/String;)J", "next(Ljava/lang/String;J)J",
@@ -630,18 +843,29 @@ public final class ClickHouseApi {
                 + " table prefix", Names.CLICKHOUSE_SCHEMA + "$Names", "<init>(Ljava/lang/String;Ljava/lang/String;)V");
             // How CoreProtect takes a prepared database over is migrate-db.target.clickhouse's (see EngineSide)
             String database = Names.descriptor(Names.CLICKHOUSE_DATABASE);
-            upstream.relyOn("registers the active database's writer in CoreProtect's data folder, where a sink"
-                + " registers too, so that only one of them writes", Names.CLICKHOUSE_DATABASE,
-                "initialize(" + Names.descriptor(Names.CLICKHOUSE_JDBC_CONFIG) + "Ljava/lang/String;)" + database);
-            upstream.relyOn("assigns a new identifier above the largest assigned, under the lock on ConfigHandler,"
-                + " and on ClickHouse publishes it before caching it; while a database reload pauses persistence"
-                + " or another thread holds the database write lock, it assigns none and gives -1",
+            if (datasets) {
+                // CoreProtect opens its own database through the initialize that the sink opens a target with
+                upstream.relyOn("opens the active database with initialize, its writer registered in CoreProtect's"
+                    + " data folder, where a sink registers too, so that only one of them writes, and with"
+                    + " database-lock on, which migrations need, holding the catalog lock as a sink's target does",
+                    Names.DATABASE,
+                    "initializeClickHouse(" + Names.descriptor(Names.CLICKHOUSE_JDBC_CONFIG) + "Ljava/lang/String;)V");
+            } else {
+                upstream.relyOn("registers the active database's writer in CoreProtect's data folder, where a sink"
+                    + " registers too, so that only one of them writes", Names.CLICKHOUSE_DATABASE,
+                    "initialize(" + Names.descriptor(Names.CLICKHOUSE_JDBC_CONFIG) + "Ljava/lang/String;)" + database);
+            }
+            upstream.relyOn("assigns a new identifier above the largest assigned or reserved, under the lock on"
+                + " ConfigHandler, and on ClickHouse publishes it before caching it; outside the consumer's and the"
+                + " write lock holder's own writes, it assigns none and gives -1 while a database reload pauses"
+                + " persistence, and on ClickHouse also while another thread holds the database write lock",
                 Names.CONFIG_HANDLER, "resolveIdentifierId(Lnet/coreprotect/config/ConfigHandler$CacheType;"
                     + "Ljava/lang/String;Z)I");
             upstream.relyOn("records an assigned identifier among the assigned ones and raises the counter to it",
                 Names.CONFIG_HANDLER + "$IdentifierStore", "store(ILjava/lang/String;)Z");
             upstream.relyOn("keeps each identifier map's counter and assigned identifiers in artId and artReversed,"
-                + " blockdataId and blockdataReversed, entityId and entitiesReversed, materialId and materialsReversed,"
+                + " blockdataId and blockdataReversed, on later builds only the most recently used of those, which"
+                + " the database has the others of, entityId and entitiesReversed, materialId and materialsReversed,"
                 + " and worldId and worldsReversed", Names.CONFIG_HANDLER, "identifierStores()Ljava/util/Map;");
         }
 
@@ -852,6 +1076,20 @@ public final class ClickHouseApi {
             return tableName;
         }
 
+        /**
+         * @param time a row's time, in seconds
+         * @return the partition of the event table that a batch inserts the
+         *         row of this table in
+         */
+        public int partition(long time) {
+            Writer writer = api.writer();
+            try {
+                return (int) writer.partition.get().invokeExact(family, (int) time);
+            } catch (Throwable e) {
+                throw writer.partition.unexpected(e);
+            }
+        }
+
         ClickHouseApi api() {
             return api;
         }
@@ -993,6 +1231,29 @@ public final class ClickHouseApi {
         }
 
         /**
+         * Close the database's connections, which aborts its queries and
+         * inserts in flight, such as on a server that doesn't answer, without
+         * the round trips that {@link #close()} makes first on later builds.
+         * Close it after: then it releases the writer registration at once,
+         * but not the namespace's catalog lock in ClickHouse, which stays
+         * with this installation until it opens the namespace again.
+         */
+        public void abortConnections() {
+            Object pools = writer.databasePools.get(database);
+            try {
+                api.closePool.get().invokeExact(pools);
+            } catch (Throwable e) {
+                throw api.closePool.unexpected(e);
+            }
+            Object client = writer.databaseClient.get(database);
+            try {
+                writer.closeClient.get().invokeExact(client);
+            } catch (Throwable e) {
+                throw writer.closeClient.unexpected(e);
+            }
+        }
+
+        /**
          * @return CoreProtect's {@code ClickHouseDatabase}
          */
         public Object upstream() {
@@ -1010,6 +1271,38 @@ public final class ClickHouseApi {
         private WriteBatch(ClickHouseApi api, Object batch) {
             this.api = api;
             this.batch = batch;
+        }
+
+        /**
+         * @return the batch's sequence and ID, where CoreProtect never inserts
+         *         a batch again after a failed attempt, which every row that
+         *         ClickHouse holds of the batch and every insert of it that
+         *         ClickHouse runs carry, and otherwise empty
+         */
+        public Optional<Identity> identity() {
+            Writer writer = api.writer;
+            if (writer.batchIdentity == null) {
+                return Optional.empty();
+            }
+            Object identity;
+            try {
+                identity = (Object) writer.batchIdentity.get().invokeExact(batch);
+            } catch (Throwable e) {
+                throw writer.batchIdentity.unexpected(e);
+            }
+            long sequence;
+            try {
+                sequence = (long) writer.batchSequence.get().invokeExact(identity);
+            } catch (Throwable e) {
+                throw writer.batchSequence.unexpected(e);
+            }
+            UUID id;
+            try {
+                id = (UUID) writer.batchId.get().invokeExact(identity);
+            } catch (Throwable e) {
+                throw writer.batchId.unexpected(e);
+            }
+            return Optional.of(new Identity(sequence, id));
         }
 
         /**
@@ -1032,6 +1325,30 @@ public final class ClickHouseApi {
             } catch (Throwable e) {
                 throw writer.closeBatch.unexpected(e);
             }
+        }
+    }
+
+    /**
+     * What identifies a batch in ClickHouse: its sequence, which its rows
+     * carry in a column that has a skipping index, and its ID, which its rows
+     * carry, and which starts the query ID of each of its inserts, followed
+     * by a dash.
+     */
+    public static final class Identity {
+        private final long sequence;
+        private final UUID id;
+
+        Identity(long sequence, UUID id) {
+            this.sequence = sequence;
+            this.id = id;
+        }
+
+        public long sequence() {
+            return sequence;
+        }
+
+        public UUID id() {
+            return id;
         }
     }
 
