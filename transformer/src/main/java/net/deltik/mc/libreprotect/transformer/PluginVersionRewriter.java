@@ -39,15 +39,21 @@ import java.util.List;
  * can be older than the version in upstream's pom, since upstream sometimes
  * tags a release on a branch of its own. So in that method, the plugin.yml
  * version that it reads becomes the version that upstream's plugin.yml
- * declares, and the method does with it what it does. Everything else that
- * reads the version, such as {@code /co status}, still shows LibreProtect's.
+ * declares, and the method does with it what it does. Later builds read it
+ * in {@code getRawPluginVersion()} instead, which {@code getPluginVersion()}
+ * and the patcher's comparisons call, so the read is replaced there. Either
+ * way, CoreProtect compares what upstream's own build would. Everything else
+ * that reads the version, such as {@code /co status}, still shows
+ * LibreProtect's.
  *
- * <p>The method is matched by name, like {@link EditionGateRewriter}'s
- * checks, and {@link Transformer} requires exactly one such read.
+ * <p>The methods are matched by name, like {@link EditionGateRewriter}'s
+ * checks, and {@link Transformer} requires exactly one such read among them.
  */
 final class PluginVersionRewriter extends ClassVisitor {
 
     static final String METHOD = "getPluginVersion";
+    /** Where later builds read the version, which {@link #METHOD} strips */
+    static final String RAW_METHOD = "getRawPluginVersion";
     static final String DESCRIPTOR = "()Ljava/lang/String;";
     static final String DESCRIPTION = "org/bukkit/plugin/PluginDescriptionFile";
     static final String GET_VERSION = "getVersion";
@@ -77,9 +83,11 @@ final class PluginVersionRewriter extends ClassVisitor {
     @Override
     public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
         MethodVisitor next = super.visitMethod(access, name, descriptor, signature, exceptions);
-        if ((access & Opcodes.ACC_STATIC) == 0 || !METHOD.equals(name) || !DESCRIPTOR.equals(descriptor)) {
+        if ((access & Opcodes.ACC_STATIC) == 0 || !(METHOD.equals(name) || RAW_METHOD.equals(name))
+            || !DESCRIPTOR.equals(descriptor)) {
             return next;
         }
+        String method = name;
         return new MethodVisitor(Opcodes.ASM9, next) {
             @Override
             public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
@@ -88,7 +96,7 @@ final class PluginVersionRewriter extends ClassVisitor {
                     // The description stays evaluated as before; only the version it gives is replaced
                     super.visitInsn(Opcodes.POP);
                     super.visitLdcInsn(version);
-                    reads.add(new TransformReport.PluginVersionRead(entry, className, METHOD + DESCRIPTOR, version));
+                    reads.add(new TransformReport.PluginVersionRead(entry, className, method + DESCRIPTOR, version));
                     return;
                 }
                 super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);

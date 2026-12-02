@@ -40,10 +40,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
@@ -133,6 +135,21 @@ class TransformerTest {
     @Nested
     @DisplayName("A compatible upstream")
     class Compatible {
+
+        @Test
+        @DisplayName("keeps the build metadata of later upstream builds as it is")
+        void buildMetadata() throws IOException {
+            SyntheticUpstream upstream = new SyntheticUpstream();
+            // Bukkit reads plugin.yml's 24.10 as 24.1, which CoreProtect then reads first
+            byte[] metadata = "coreprotect.version=24.10-dev\ncoreprotect.branch=libre\n"
+                .getBytes(StandardCharsets.UTF_8);
+            upstream.upstreamExtra.put(Transformer.UPSTREAM_BUILD_METADATA, metadata);
+            Path output = directory.resolve("out.jar");
+
+            transform(upstream, output);
+
+            assertArrayEquals(metadata, JarContents.read(output).get(Transformer.UPSTREAM_BUILD_METADATA));
+        }
 
         @Test
         @DisplayName("is transformed as described in the report")
@@ -523,11 +540,28 @@ class TransformerTest {
         void builtInEnglishMatchesSource() throws IOException {
             Path jar = Path.of(System.getProperty("upstream.jar"));
             Path source = jar.getParent().getParent().resolve("src/main/java/net/coreprotect/language/Language.java");
+            String text = Files.readString(source);
+            String literal = "\"(?:[^\"\\\\]|\\\\.)*\"";
+            // Later builds join some texts from string constants of the class, which the compiler joins too
+            Map<String, String> constants = new HashMap<>();
+            Matcher constant = Pattern.compile("static final String (\\w+) = (" + literal + ");").matcher(text);
+            while (constant.find()) {
+                constants.put(constant.group(1), unquote(constant.group(2)));
+            }
             Map<String, String> expected = new TreeMap<>();
-            Matcher put = Pattern.compile("phrases\\.put\\(Phrase\\.(\\w+),\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\);")
-                .matcher(Files.readString(source));
+            // Into the phrases, or a map of defaults that later builds copy into them
+            String term = "(?:" + literal + "|\\w+)";
+            Matcher put = Pattern.compile("\\b(?:phrases|defaults)\\.put\\(Phrase\\.(\\w+),\\s*(" + term + "(?:\\s*\\+\\s*"
+                + term + ")*)\\);").matcher(text);
             while (put.find()) {
-                expected.put(put.group(1), put.group(2).replaceAll("\\\\(.)", "$1"));
+                StringBuilder value = new StringBuilder();
+                Matcher part = Pattern.compile(literal + "|\\w+").matcher(put.group(2));
+                while (part.find()) {
+                    String token = part.group();
+                    value.append(token.startsWith("\"") ? unquote(token)
+                        : Objects.requireNonNull(constants.get(token), () -> "no string constant " + token));
+                }
+                expected.put(put.group(1), value.toString());
             }
 
             JarContents upstream = JarContents.read(jar);
@@ -538,6 +572,14 @@ class TransformerTest {
             assertEquals(expected, extracted);
             assertEquals(expected, loadProperties(Translations.defaultsFile(extracted)));
         }
+    }
+
+    /**
+     * @param literal a Java string literal, with its quotes
+     * @return its text
+     */
+    private static String unquote(String literal) {
+        return literal.substring(1, literal.length() - 1).replaceAll("\\\\(.)", "$1");
     }
 
     private static Map<String, String> loadProperties(byte[] file) throws IOException {
@@ -632,6 +674,26 @@ class TransformerTest {
             String message = violation(upstream ->
                 upstream.pluginYml = upstream.pluginYml.replace("branch: libre", "branch: ${project.branch}")).getMessage();
             assertTrue(message.contains("branch"), message);
+        }
+
+        @Test
+        @DisplayName("build metadata without a branch")
+        void buildMetadataWithoutBranch() {
+            String message = violation(upstream -> upstream.upstreamExtra.put(Transformer.UPSTREAM_BUILD_METADATA,
+                "coreprotect.version=24.1\ncoreprotect.branch=${project.branch}\n".getBytes(StandardCharsets.UTF_8)))
+                .getMessage();
+            assertTrue(message.contains("coreprotect.branch '${project.branch}'"), message);
+        }
+
+        @Test
+        @DisplayName("build metadata without a valid version")
+        void buildMetadataVersion() {
+            for (String version : new String[]{"${project.version}", "0.0", "", "25.x"}) {
+                String message = violation(upstream -> upstream.upstreamExtra.put(Transformer.UPSTREAM_BUILD_METADATA,
+                    ("coreprotect.version=" + version + "\ncoreprotect.branch=libre\n").getBytes(
+                        StandardCharsets.UTF_8))).getMessage();
+                assertTrue(message.contains("coreprotect.version '" + version + "'"), message);
+            }
         }
 
         @Test

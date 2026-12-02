@@ -104,9 +104,10 @@ final class AuditBaseline {
          * {@code PluginMeta}), or that have a string constant naming
          * {@code plugin.yml}, as code that reads it itself does. CoreProtect
          * compares its own version with others in
-         * {@code VersionUtils.getPluginVersion()}, which the transformer has read
-         * upstream's version; the others only show it, read another plugin's, or
-         * read another key.
+         * {@code VersionUtils.getPluginVersion()}, or in the
+         * {@code getRawPluginVersion()} that later builds read it in, which
+         * the transformer has read upstream's version; the others only show
+         * it, read another plugin's, or read another key.
          */
         TreeSet<String> versionReads = new TreeSet<>();
         /**

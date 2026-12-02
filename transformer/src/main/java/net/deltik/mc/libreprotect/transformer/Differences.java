@@ -178,7 +178,8 @@ final class Differences {
             .append("`plugin.yml` has LibreProtect's version, which the server and `/co status` show. CoreProtect ")
             .append("compares its own version with those of its database, its patches and its features. It now ")
             .append("compares the version that upstream's build gave it, ").append(code(report.upstreamVersion))
-            .append(", which this method reads instead of `plugin.yml`'s version:\n\n")
+            .append(", which the method where it reads its own version for those comparisons now reads instead of ")
+            .append("`plugin.yml`'s version:\n\n")
             .append("| Class | Method | Reads |\n|---|---|---|\n");
         for (TransformReport.PluginVersionRead read : report.pluginVersionReads) {
             md.append("| ").append(cellCode(read.className().replace('/', '.'))).append(" | ")
@@ -208,7 +209,8 @@ final class Differences {
         texts.forEach((change, count) -> md.append("| ").append(change).append(" | ").append(count).append(" |\n"));
 
         md.append("\n## Translations\n\n")
-            .append("CoreProtect's source code has translations that its JAR leaves out. LibreProtect bundles them ")
+            .append("CoreProtect's source code has translations that its older JARs leave out, and that later ones ")
+            .append("carry without reading them. LibreProtect bundles them ")
             .append("in `").append(Translations.DIRECTORY).append("` and answers CoreProtect's translation requests ")
             .append("with them, so `language` in `config.yml` works without a network request. Of CoreProtect's ")
             .append(report.phraseCount).append(" phrases, those that a translation lacks stay in English, and those ")

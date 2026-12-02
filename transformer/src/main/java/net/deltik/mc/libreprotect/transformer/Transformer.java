@@ -27,6 +27,7 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -35,9 +36,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -85,6 +88,11 @@ final class Transformer {
     static final String EXPECTED_PLUGIN_NAME = "CoreProtect";
     static final String EXTENSIONS_PACKAGE = "net/coreprotect/utility/extensions/";
     static final String BUILD_PROPERTIES = "libreprotect-build.properties";
+    /** Where later upstream builds also keep their version and branch, which they won't start without */
+    static final String UPSTREAM_BUILD_METADATA = "coreprotect-build.properties";
+    /** The versions that upstream's BuildMetadata takes, with at least one number that isn't 0 */
+    private static final Pattern BUILD_METADATA_VERSION = Pattern.compile(
+        "^\\d+(?:\\.\\d+)*(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$");
     static final String REPORT_DIRECTORY = "META-INF/libreprotect/";
     /** The extensions' only way to CoreProtect: reflection, through this package */
     static final String UPSTREAM_ACCESS_PACKAGE = "net.deltik.mc.libreprotect.extension.upstream";
@@ -149,6 +157,7 @@ final class Transformer {
                 && !report.upstreamVersion.contains("${"),
             "plugin.yml version is '" + report.upstreamVersion + "'. CoreProtect compares versions with the one that "
                 + "upstream's build puts there, so it must be set.");
+        checkBuildMetadata(upstream);
         Object libraries = pluginYml.get("libraries");
         ContractViolation.require(libraries == null || libraries instanceof List,
             "plugin.yml's libraries is '" + libraries + "', not a list of libraries for the server to download");
@@ -252,6 +261,38 @@ final class Transformer {
                 + "build upstream with -Dproject.branch=...");
         ContractViolation.require(pluginYml.getString("main") != null, "plugin.yml has no main class");
         return pluginYml;
+    }
+
+    /**
+     * Later upstream builds also read their version and branch from
+     * {@value #UPSTREAM_BUILD_METADATA}: the version where plugin.yml's isn't
+     * set, and the branch always, which they won't start without. The
+     * transformer leaves the file as upstream's build wrote it, so it must
+     * have a branch, and the same version as plugin.yml, which is the one
+     * that CoreProtect compares after the transformation.
+     */
+    private void checkBuildMetadata(JarContents upstream) {
+        byte[] bytes = upstream.get(UPSTREAM_BUILD_METADATA);
+        if (bytes == null) {
+            return;
+        }
+        Properties properties = new Properties();
+        try {
+            properties.load(new ByteArrayInputStream(bytes));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new ContractViolation("Upstream's " + UPSTREAM_BUILD_METADATA + " can't be read: " + e.getMessage());
+        }
+        String branch = properties.getProperty("coreprotect.branch", "").trim();
+        ContractViolation.require(!branch.replace("-", "").isBlank() && !branch.contains("${"),
+            UPSTREAM_BUILD_METADATA + " has coreprotect.branch '" + branch + "'. CoreProtect refuses to start "
+                + "without a branch; build upstream with -Dproject.branch=...");
+        // As upstream's BuildMetadata checks it; plugin.yml's comes first where CoreProtect reads its version, and
+        // Bukkit may read it otherwise, such as 25.10 as 25.1, so the two needn't be the same text
+        String version = properties.getProperty("coreprotect.version", "").trim();
+        ContractViolation.require(BUILD_METADATA_VERSION.matcher(version).matches() && version.split("[-+]", 2)[0]
+                .chars().anyMatch(c -> c >= '1' && c <= '9'),
+            UPSTREAM_BUILD_METADATA + " has coreprotect.version '" + version + "'. CoreProtect refuses to start "
+                + "without a valid version there.");
     }
 
     /**
@@ -379,7 +420,8 @@ final class Transformer {
             .toList();
         ContractViolation.require(reads.size() == 1,
             "Expected exactly one PluginDescriptionFile.getVersion() call in an upstream method 'static String "
-                + PluginVersionRewriter.METHOD + "()' to have read upstream's version, found " + reads.size() + ": "
+                + PluginVersionRewriter.METHOD + "()' or 'static String " + PluginVersionRewriter.RAW_METHOD
+                + "()' to have read upstream's version, found " + reads.size() + ": "
                 + reads + ". Upstream may read its own version another way now, and would compare LibreProtect's "
                 + "version instead of its own with the versions of its database, patches and features.");
     }

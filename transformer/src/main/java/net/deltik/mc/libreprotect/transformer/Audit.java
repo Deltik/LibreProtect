@@ -157,6 +157,7 @@ final class Audit {
     /**
      * Reads of a plugin's version, or of names that end in it. CoreProtect
      * compares its own with others only through {@code getPluginVersion()},
+     * or the {@code getRawPluginVersion()} that later builds read it in,
      * which reads upstream's version after the transformation; a new read may
      * compare LibreProtect's instead. So may code that reads plugin.yml
      * itself, which {@link #PLUGIN_YML} finds.
@@ -638,7 +639,7 @@ final class Audit {
             baseline.accepted(line -> line.pluginLibraries), observed.pluginLibraries);
         compare("version-read", "method that reads a plugin's version, a name that ends in it, or plugin.yml itself; "
             + "if CoreProtect compares its own version there, it compares LibreProtect's, unless the transformer has it "
-            + "read upstream's as in getPluginVersion()", baseline.accepted(line -> line.versionReads),
+            + "read upstream's as in getPluginVersion() or getRawPluginVersion()", baseline.accepted(line -> line.versionReads),
             observed.versionReads);
         compareCapabilities();
         compareLicenses();

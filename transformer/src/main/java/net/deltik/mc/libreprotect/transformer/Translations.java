@@ -60,7 +60,8 @@ import java.util.stream.Stream;
 
 /**
  * The translations in CoreProtect's source code, in {@code lang/}, which
- * CoreProtect's JAR leaves out. LibreProtect bundles them, so that it can
+ * older CoreProtect JARs leave out, and later ones carry without reading
+ * them. LibreProtect bundles them, so that it can
  * answer CoreProtect's translation requests itself, without a network
  * request. The runtime side is
  * {@code net.deltik.mc.libreprotect.routing.answer.TranslationAnswer},
@@ -253,7 +254,7 @@ final class Translations {
         }
         ContractViolation.require(defaults.size() >= phrases.size() * DEFAULTS_REQUIRED, "Found built-in English in "
             + "upstream's code for " + defaults.size() + " of its " + phrases.size() + " phrases, looking for "
-            + "phrases.put(Phrase.X, \"text\") in " + packages + ". LibreProtect compares a server's phrases with "
+            + "a map's put(Phrase.X, \"text\") in " + packages + ". LibreProtect compares a server's phrases with "
             + "it to leave out the ones the server customized; upstream may have changed how it defines them.");
         return defaults;
     }
