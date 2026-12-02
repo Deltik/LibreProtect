@@ -48,7 +48,9 @@ public final class DatabaseMigration {
 
     /**
      * Entry point, called reflectively by
-     * {@code net.coreprotect.utility.Extensions#runDatabaseMigration}.
+     * {@code net.coreprotect.utility.Extensions#runDatabaseMigration}, or on
+     * later CoreProtects by {@code runDatabaseMigrationWithLabel}, which its
+     * command router calls.
      *
      * @param user the command sender
      * @param argumentArray the command arguments: {@code argumentArray[0]} is

@@ -142,9 +142,10 @@ public final class TranslationAnswer implements Answer {
     /**
      * Leave out the translations of phrases that the server customized, and
      * of phrases that it didn't send, which CoreProtect doesn't have.
-     * CoreProtect shows every translation in its answer at once, even of a
-     * customized phrase; only its cache loader leaves those out, at the next
-     * start.
+     * CoreProtect before 25 shows every translation in its answer at once,
+     * even of a customized phrase, and only its cache loader leaves those
+     * out, at the next start; CoreProtect 25 applies a translation only to a
+     * phrase that still has its built-in English, as this does.
      *
      * @param sent         the phrases of a translation request, as
      *                     {@link #phrases} reads them

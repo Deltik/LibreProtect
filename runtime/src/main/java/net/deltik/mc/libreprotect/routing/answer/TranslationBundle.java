@@ -50,7 +50,8 @@ import java.util.regex.Pattern;
 
 /**
  * The translations in CoreProtect's source code, in {@code lang/}, which
- * CoreProtect's JAR leaves out. LibreProtect's build copies them unchanged
+ * older CoreProtect JARs leave out, and later ones carry without reading
+ * them. LibreProtect's build copies them unchanged
  * into {@value #DIRECTORY} of the plugin JAR, one {@code <language>.yml} per
  * language. The build also takes CoreProtect's built-in English phrases from
  * its code, into {@value #DEFAULTS}.
