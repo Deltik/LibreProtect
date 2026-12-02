@@ -39,19 +39,25 @@ import java.util.List;
  * again. C makes B an ordinary row rather than its table's newest, which
  * SQLite and MySQL would keep anyway.
  *
- * <p>With {@code auto-purge.orphans=true} (CoreProtect 25, not ClickHouse),
- * it also adds two {@code entity_spawn} rows before purging: a despawned
- * entity as old as A that nothing refers to, which the purge's orphan
- * cleanup must remove, and a newer one linked to A's block row, whose link
- * it must clear once A is gone.
+ * <p>Row D is as old as A. With {@code auto-purge.orphans=true}
+ * (CoreProtect 25, not ClickHouse), it also adds three {@code entity_spawn}
+ * rows before purging: a despawned entity as old as A that nothing refers
+ * to, which the purge's orphan cleanup must remove; a newer despawned one
+ * linked to A's block row, whose link it must clear once A is gone; and a
+ * newer live one linked to D's, which then becomes the spawn's own row, as
+ * CoreProtect logs one, which keeps D where CoreProtect's own purge keeps
+ * the rows of live tracked entities ({@code keeps.live}), and otherwise
+ * loses its link too. D is then counted in the database, since lookups
+ * don't list spawn rows.
  *
  * <p>The purge goes through {@code AutoPurgeService.runNow}, LibreProtect's
  * hook for this test, which runs on the auto-purge thread with every stop
  * rule but without the 30-day minimum. Results, prefixed
  * {@code auto-purge.}: {@code time.a}, {@code time.b} and {@code time.c} as
  * stored, {@code cutoff}, {@code removed} (runNow's count), {@code rows.a},
- * {@code rows.b} and {@code rows.c} (lookups afterward), and for orphans
- * {@code orphan.rows} and {@code linked.block}. {@code /co status} runs
+ * {@code rows.b}, {@code rows.c} and {@code rows.d} (lookups afterward),
+ * and for orphans {@code orphan.rows}, {@code linked.block},
+ * {@code live.block}, {@code block.d} and {@code keeps.live}. {@code /co status} runs
  * last, between {@code [LPIT]} markers.
  *
  * <p>Step {@code auto-purge.interrupt} (SQLite) seeds
@@ -69,6 +75,8 @@ final class AutoPurgeScenario implements Scenario {
 
     private static final String SERVICE = "net.deltik.mc.libreprotect.extension.purge.AutoPurgeService";
     private static final long STORE_TIMEOUT_MILLIS = 60_000;
+    /** CoreProtect's action of an entity spawn's block row */
+    private static final int SPAWN_ACTION = 13;
     /** What {@code auto-purge.interrupt} purges before: its seeded rows, and nothing CoreProtect logged */
     private static final long INTERRUPT_CUTOFF = 1_000_000;
 
@@ -90,13 +98,16 @@ final class AutoPurgeScenario implements Scenario {
         Block a = world.getBlockAt(3, 100, 3);
         Block b = world.getBlockAt(5, 100, 5);
         Block c = world.getBlockAt(7, 100, 3);
+        Block d = world.getBlockAt(9, 100, 3);
         boolean orphans = Boolean.parseBoolean(ctx.param("auto-purge.orphans", "false"));
         Object api = ctx.api();
 
         ctx.later(20, () -> {
             ctx.put("auto-purge.logged.a", log(api, a));
+            ctx.put("auto-purge.logged.d", log(api, d));
             ctx.async(() -> {
                 long timeA = awaitStored(api, a);
+                awaitStored(api, d);
                 ctx.put("auto-purge.time.a", timeA);
                 // Rows logged in different seconds, so that a cutoff can fall between them
                 Thread.sleep(2000);
@@ -117,6 +128,7 @@ final class AutoPurgeScenario implements Scenario {
                                 ctx.put("auto-purge.rows.a", rows(api, a));
                                 ctx.put("auto-purge.rows.b", rows(api, b));
                                 ctx.put("auto-purge.rows.c", rows(api, c));
+                                ctx.put("auto-purge.rows.d", rows(api, d));
                                 if (orphans) {
                                     checkEntitySpawns(ctx);
                                 }
@@ -238,21 +250,16 @@ final class AutoPurgeScenario implements Scenario {
 
     /**
      * Add a despawned entity as old as A that nothing refers to, and after
-     * it one linked to A's block row, far from anything loaded.
+     * it a despawned one linked to A's block row and a live one linked to
+     * D's, far from anything loaded.
      */
     private static void addEntitySpawns(ScenarioContext ctx, long timeA, long cutoff) throws Exception {
         String prefix = prefix(ctx);
         try (Connection connection = connection(ctx)) {
-            long blockA;
-            try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT rowid FROM " + prefix + "block WHERE x = 3 AND y = 100 AND z = 3")) {
-                try (ResultSet results = statement.executeQuery()) {
-                    if (!results.next()) {
-                        throw new IllegalStateException("A's block row isn't there");
-                    }
-                    blockA = results.getLong(1);
-                }
-            }
+            long blockA = blockRow(connection, prefix, 3, "A");
+            long blockD = blockRow(connection, prefix, 9, "D");
+            ctx.put("auto-purge.block.d", blockD);
+            ctx.put("auto-purge.keeps.live", keepsLiveEntityRows(ctx));
             String insert = "INSERT INTO " + prefix + "entity_spawn (time, block_rowid, uuid, wid, current_wid, x, y, z, removed)"
                 + " VALUES (?, ?, ?, 1, 1, 100000, 100, 100000, ?)";
             try (PreparedStatement statement = connection.prepareStatement(insert)) {
@@ -264,7 +271,19 @@ final class AutoPurgeScenario implements Scenario {
                 statement.setLong(1, cutoff);
                 statement.setLong(2, blockA);
                 statement.setString(3, "lpit-linked");
+                statement.setInt(4, 1);
+                statement.executeUpdate();
+                statement.setLong(1, cutoff);
+                statement.setLong(2, blockD);
+                statement.setString(3, "lpit-live");
                 statement.setInt(4, 0);
+                statement.executeUpdate();
+            }
+            // As CoreProtect logs a spawn: its block row has the spawn action and the spawn's row ID as data
+            try (PreparedStatement statement = connection.prepareStatement("UPDATE " + prefix + "block SET action = "
+                + SPAWN_ACTION + ", data = (SELECT rowid FROM " + prefix + "entity_spawn WHERE uuid = 'lpit-live')"
+                + " WHERE rowid = ?")) {
+                statement.setLong(1, blockD);
                 statement.executeUpdate();
             }
         }
@@ -280,10 +299,58 @@ final class AutoPurgeScenario implements Scenario {
                 ctx.put("auto-purge.orphan.rows", results.getLong(1));
             }
             try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT block_rowid FROM " + prefix + "entity_spawn WHERE uuid = 'lpit-linked'");
+                "SELECT COUNT(*) FROM " + prefix + "block WHERE x = 9 AND y = 100 AND z = 3");
                  ResultSet results = statement.executeQuery()) {
-                ctx.put("auto-purge.linked.block", results.next() ? String.valueOf(results.getObject(1)) : "missing");
+                results.next();
+                ctx.put("auto-purge.rows.d", results.getLong(1));
             }
+            for (String[] spawn : new String[][]{{"lpit-linked", "linked"}, {"lpit-live", "live"}}) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT block_rowid FROM " + prefix + "entity_spawn WHERE uuid = ?")) {
+                    statement.setString(1, spawn[0]);
+                    try (ResultSet results = statement.executeQuery()) {
+                        ctx.put("auto-purge." + spawn[1] + ".block",
+                            results.next() ? String.valueOf(results.getObject(1)) : "missing");
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * @return the row ID of the block row placed at x, 100, 3
+     */
+    private static long blockRow(Connection connection, String prefix, int x, String name) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT rowid FROM " + prefix + "block WHERE x = ? AND y = 100 AND z = 3")) {
+            statement.setInt(1, x);
+            try (ResultSet results = statement.executeQuery()) {
+                if (!results.next()) {
+                    throw new IllegalStateException(name + "'s block row isn't there");
+                }
+                return results.getLong(1);
+            }
+        }
+    }
+
+    /**
+     * @return whether CoreProtect's own purge keeps the rows that live
+     *         tracked entities refer to, as its PurgeFilter does where it
+     *         has conditions for them
+     */
+    private static boolean keepsLiveEntityRows(ScenarioContext ctx) {
+        try {
+            Class<?> filter = Class.forName("net.coreprotect.database.PurgeFilter", false,
+                ctx.api().getClass().getClassLoader());
+            for (java.lang.reflect.Method method : filter.getDeclaredMethods()) {
+                if (method.getName().equals("activeBlockNotExists")) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (ReflectiveOperationException e) {
+            // No such class, or no API to find CoreProtect's classes by
+            return false;
         }
     }
 

@@ -438,15 +438,19 @@ final class MigrationChecks {
             suite.note(name + ": CoreProtect has no ClickHouse lookup index");
             return;
         }
-        // CoreProtect's index rows, under its batch receipt family, number the tables that they index in x
+        // CoreProtect's index rows were under its batch receipt family, numbering the tables that they index in x,
+        // until its schema 6, which isolates datasets, and keeps them under the family of the table that they index
+        boolean byFamily = !clickHouse.query("SELECT count() FROM system.columns WHERE database = currentDatabase()"
+            + " AND table = '" + prefix + "event_data' AND name = 'dataset_id'").trim().equals("0");
         List<String> indexed = List.of("block", "container", "entity_container", "item", "entity_interaction");
         List<String> counts = new ArrayList<>();
         boolean complete = true;
         for (int code = 1; code <= indexed.size(); code++) {
             String table = indexed.get(code - 1);
+            String index = byFamily ? "family = '" + table + "' AND lookup_kind = 1"
+                : "family = '_batch_receipt' AND lookup_kind = 1 AND x = " + code;
             String[] rows = clickHouse.query("SELECT (SELECT count() FROM " + prefix + table + "), (SELECT count()"
-                + " FROM " + prefix + "event_data FINAL WHERE family = '_batch_receipt' AND lookup_kind = 1"
-                + " AND x = " + code + ")").trim().split("\t");
+                + " FROM " + prefix + "event_data FINAL WHERE " + index + ")").trim().split("\t");
             // The seed has rows in each of them, so none passes for being empty
             complete &= rows.length == 2 && !rows[0].equals("0") && rows[0].equals(rows[1]);
             counts.add(table + "=" + String.join("/", rows));

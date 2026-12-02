@@ -190,15 +190,25 @@ final class AutoPurgeChecks {
         suite.check("0".equals(run.result("auto-purge.rows.a")), "row A, before the cutoff, is gone" + on);
         suite.check("1".equals(run.result("auto-purge.rows.b")), "row B, at the cutoff and not its table's newest, remains" + on);
         suite.check("1".equals(run.result("auto-purge.rows.c")), "row C, after the cutoff, remains" + on);
+        // Where CoreProtect's own purge keeps the rows that live tracked entities refer to, D's live spawn keeps D
+        boolean keepsLive = orphans && "true".equals(run.result("auto-purge.keeps.live"));
+        suite.check((keepsLive ? "1" : "0").equals(run.result("auto-purge.rows.d")), "row D, before the cutoff, "
+            + (keepsLive ? "remains, since a live tracked entity refers to it" : "is gone") + on);
         if (orphans) {
             suite.check("0".equals(run.result("auto-purge.orphan.rows")),
                 "the orphan cleanup removed an old entity_spawn row nothing refers to" + on);
             suite.check("null".equals(run.result("auto-purge.linked.block")),
-                "the orphan cleanup cleared a link to row A (" + run.result("auto-purge.linked.block") + ")" + on);
+                "the orphan cleanup cleared a despawned entity's link to row A (" + run.result("auto-purge.linked.block")
+                    + ")" + on);
+            String live = run.result("auto-purge.live.block");
+            suite.check(keepsLive ? String.valueOf(run.result("auto-purge.block.d")).equals(live) : "null".equals(live),
+                "the orphan cleanup " + (keepsLive ? "kept" : "cleared") + " a live entity's link to row D (" + live
+                    + ")" + on);
         }
 
         long removed = number(run, "auto-purge.removed");
-        suite.check(removed >= (orphans ? 2 : 1), "runNow reports the rows it removed (" + removed + ")" + on);
+        long expected = (orphans ? 2 : 1) + (keepsLive ? 0 : 1);
+        suite.check(removed >= expected, "runNow reports the rows it removed (" + removed + ")" + on);
         String counted = String.format(Locale.ROOT, "Cleanup: %,d %s auto purged since restart.", removed, removed == 1 ? "row" : "rows");
         suite.check(run.section("co status").contains(counted), "/co status shows '" + counted + "'" + on);
         suite.check(run.console().contains("[LibreProtect] Auto-purge removed " + String.format(Locale.ROOT, "%,d", removed)
