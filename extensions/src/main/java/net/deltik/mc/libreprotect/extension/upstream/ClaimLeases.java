@@ -25,12 +25,14 @@ import net.deltik.mc.libreprotect.extension.purge.CooperativeGate;
 import net.deltik.mc.libreprotect.extension.purge.Lease;
 import net.deltik.mc.libreprotect.extension.purge.PurgeContext;
 import net.deltik.mc.libreprotect.extension.purge.StopReason;
+import net.deltik.mc.libreprotect.extension.upstream.reflect.InstanceMethod;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Missing;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.StaticMethod;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.UpstreamClass;
 
 import java.sql.Connection;
+import java.util.function.BooleanSupplier;
 
 /**
  * CoreProtect 25's background purge claims: each unit of work claims a
@@ -46,8 +48,25 @@ import java.sql.Connection;
  * <p>On SQLite, each unit of work also holds the consumer's pause gate,
  * taken only while the claim is held, so that shutdown, which waits for the
  * claim, never finds the gate held.
+ *
+ * <p>Where CoreProtect gates its reads on maintenance ({@link Designs#RUNTIME}),
+ * a claim also makes it refuse lookups, inspections and API reads, rather
+ * than let them wait, for as long as it's held, and claiming waits up to 5
+ * seconds for the reads already open to end, refusing new ones meanwhile.
+ * So while CoreProtect's reads alone keep a claim from starting, a unit of
+ * work waits without claiming, as the purge does for anything else that
+ * keeps the database busy, and claims anyway only once they have for
+ * {@value #READS_YIELD_MILLIS} ms; then, for {@value #READS_COOLDOWN_MILLIS}
+ * ms, units of work claim without waiting for reads, so that reads that
+ * never stop slow each unit of work down by no more than CoreProtect's own
+ * wait for them.
  */
 final class ClaimLeases extends Leases {
+
+    /** How long CoreProtect's reads may keep a unit of work from claiming before it claims anyway */
+    static final long READS_YIELD_MILLIS = 30_000;
+    /** How long units of work claim without waiting for reads, once they claimed anyway */
+    static final long READS_COOLDOWN_MILLIS = 60_000;
 
     /** How long a unit of work waits, before claiming, for the consumer or a lookup to let go of the gate */
     private static final long GATE_WAIT_MILLIS = 10_000;
@@ -61,6 +80,10 @@ final class ClaimLeases extends Leases {
     private final StaticMethod<Boolean, InterruptedException> awaitDrain;
     private final StaticMethod<Connection, RuntimeException> connection;
     private final CooperativeGate gate;
+    /** Where CoreProtect gates its reads, whether only they keep a claim from starting now; else {@code null} */
+    private final BooleanSupplier blockedOnlyByReads;
+    private final ReadsYield readsYield = new ReadsYield(READS_YIELD_MILLIS * 1_000_000L,
+        READS_COOLDOWN_MILLIS * 1_000_000L);
 
     ClaimLeases(Upstream upstream) throws Missing {
         UpstreamClass consumer = upstream.type(Names.CONSUMER);
@@ -73,10 +96,31 @@ final class ClaimLeases extends Leases {
         connection = database.staticMethod("getConnection", Connection.class, boolean.class, int.class);
         gate = gate(upstream);
 
-        upstream.relyOn("refuses while a manual purge, a rollback, a database reload or a persistence halt is on,"
-            + " and otherwise marks a background purge running, which those refuse to start alongside; with true, it"
-            + " also takes the database write lock on the calling thread, which connections and the consumer's"
-            + " batches wait for", claim);
+        if (Designs.RUNTIME.isIn(upstream)) {
+            UpstreamClass runtime = upstream.type(Names.CORE_PROTECT_RUNTIME);
+            StaticMethod<?, RuntimeException> active = runtime.staticMethod("active", Object.class);
+            InstanceMethod<Boolean, RuntimeException> readsOnly = runtime.method("isLegacyPurgeBlockedOnlyByReads",
+                boolean.class);
+            upstream.relyOn("gives the runtime of the CoreProtect that's running, whose claims and reads the"
+                + " consumer's claims check", active);
+            upstream.relyOn("tells whether only open reads, such as lookups, keep a background purge claim from"
+                + " starting now, which claimBackgroundPurge would wait for while it refuses new ones",
+                Names.CORE_PROTECT_RUNTIME, "isLegacyPurgeBlockedOnlyByReads()Z");
+            blockedOnlyByReads = () -> readsOnly.call(active.call());
+            upstream.relyOn("refuses while shutdown has begun, or a manual purge, a rollback or its pending"
+                + " publications, a database reload or reopen, or a persistence halt is on, and waits up to 5"
+                + " seconds for CoreProtect's open reads to end, refusing new ones meanwhile; otherwise marks a"
+                + " background purge running, which those refuse to start alongside, and while it's held CoreProtect"
+                + " refuses lookups, inspections and API reads instead of letting them wait; with true, it also"
+                + " takes the database write lock on the calling thread, which connections and the consumer's"
+                + " batches wait for", claim);
+        } else {
+            blockedOnlyByReads = null;
+            upstream.relyOn("refuses while a manual purge, a rollback, a database reload or a persistence halt is on,"
+                + " and otherwise marks a background purge running, which those refuse to start alongside; with true,"
+                + " it also takes the database write lock on the calling thread, which connections and the"
+                + " consumer's batches wait for", claim);
+        }
         upstream.relyOn("clears the background purge mark, and unlocks an exclusive claim's write lock, which only"
             + " the thread that took it can", release);
         upstream.relyOn("refuses a rollback while a manual purge or a background purge claim is held",
@@ -129,6 +173,9 @@ final class ClaimLeases extends Leases {
         if (gated && !exclusive && !gate.awaitFree(context, GATE_WAIT_MILLIS)) {
             return Lease.busy(GATE_BUSY);
         }
+        if (blockedOnlyByReads != null && readsYield.waits(blockedOnlyByReads.getAsBoolean(), System.nanoTime())) {
+            return Lease.busy(READS_BUSY);
+        }
         StartResult claimed = StartResult.of(exclusive
             ? context.interruptibly(() -> claim.call(true))
             : claim.call(false));
@@ -175,6 +222,71 @@ final class ClaimLeases extends Leases {
     }
 
     /**
+     * How long units of work wait without claiming while only CoreProtect's
+     * open reads keep a claim from starting: claiming would wait for them
+     * while it refused new ones. Once they have kept units of work waiting
+     * for the whole yield, one claims anyway, so that reads that never stop
+     * can't keep the purge from ever running, and for the cooldown after
+     * that, units of work claim without waiting, so that such reads don't
+     * make every unit of work wait the whole yield. Checks that resume after
+     * a gap longer than the yield, such as those of a later run, start
+     * afresh.
+     */
+    static final class ReadsYield {
+        private final long yieldNanos;
+        private final long cooldownNanos;
+        /** When the reads began to keep units of work waiting, by {@link System#nanoTime()} */
+        private long since;
+        private boolean waiting;
+        /** When the cooldown ends, while {@link #coolingDown} */
+        private long cooldownEnds;
+        private boolean coolingDown;
+        private long lastCheck;
+        private boolean checked;
+
+        ReadsYield(long yieldNanos, long cooldownNanos) {
+            this.yieldNanos = yieldNanos;
+            this.cooldownNanos = cooldownNanos;
+        }
+
+        /**
+         * @param blockedOnlyByReads whether only CoreProtect's open reads keep a claim from starting now
+         * @param nanoTime           now, by {@link System#nanoTime()}
+         * @return whether to wait without claiming
+         */
+        synchronized boolean waits(boolean blockedOnlyByReads, long nanoTime) {
+            if (checked && nanoTime - lastCheck > yieldNanos) {
+                // Not the same wait for reads as before, such as in a later run
+                waiting = false;
+            }
+            checked = true;
+            lastCheck = nanoTime;
+            if (coolingDown) {
+                if (nanoTime - cooldownEnds < 0) {
+                    return false;
+                }
+                coolingDown = false;
+            }
+            if (!blockedOnlyByReads) {
+                waiting = false;
+                return false;
+            }
+            if (!waiting) {
+                waiting = true;
+                since = nanoTime;
+            }
+            if (nanoTime - since < yieldNanos) {
+                return true;
+            }
+            // Claim anyway, and don't wait for reads again until the cooldown ends
+            waiting = false;
+            coolingDown = true;
+            cooldownEnds = nanoTime + cooldownNanos;
+            return false;
+        }
+    }
+
+    /**
      * @return what a refused claim means for the purge; for one of
      *         CoreProtect's claims, background or not
      */
@@ -187,7 +299,8 @@ final class ClaimLeases extends Leases {
             case ROLLBACK_RUNNING:
                 return Lease.busy("a rollback is running");
             case RELOAD_RUNNING:
-                return Lease.busy("CoreProtect is reloading the database");
+                // On some CoreProtects, also while it must reopen the database, or its reads didn't end in time
+                return Lease.busy("CoreProtect is reloading or reopening the database, or reading it");
             case INTERRUPTED:
                 // Only a stop interrupts the purge while it waits for the lock
                 return context.stopRequested() ? Lease.stop(StopReason.SHUTDOWN) : Lease.busy("interrupted");

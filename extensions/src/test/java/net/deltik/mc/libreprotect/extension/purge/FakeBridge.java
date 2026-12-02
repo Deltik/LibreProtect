@@ -80,6 +80,7 @@ final class FakeBridge implements PurgeBridge {
     FakeBridge(TestDatabase database) {
         this.database = database;
         this.engine = database == null ? Engine.CLICKHOUSE : database.engine();
+        this.prefix = database == null ? "co_" : database.prefix();
     }
 
     @Override

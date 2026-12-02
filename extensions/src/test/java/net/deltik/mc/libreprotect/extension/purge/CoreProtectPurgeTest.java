@@ -26,10 +26,13 @@ import net.coreprotect.database.Database;
 import net.deltik.mc.libreprotect.extension.common.Engine;
 import net.deltik.mc.libreprotect.extension.upstream.Capabilities;
 import net.deltik.mc.libreprotect.extension.upstream.CoreProtectPurge;
+import net.deltik.mc.libreprotect.extension.upstream.Designs;
 import net.deltik.mc.libreprotect.extension.upstream.StartResult;
+import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.testutil.AssumeCapability;
 import net.deltik.mc.libreprotect.testutil.CoreProtectFixture;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -529,8 +532,38 @@ class CoreProtectPurgeTest {
                 coreProtect.call("Consumer.requireDatabaseReload");
                 Lease lease = bridge.lease(context, false);
                 assertFalse(lease.isGranted());
-                assertEquals("CoreProtect is reloading the database", lease.busyReason());
+                assertEquals("CoreProtect is reloading or reopening the database, or reading it", lease.busyReason());
                 assertFalse(coreProtect.backgroundPurgeClaimed());
+            }
+
+            /**
+             * On CoreProtects that gate their reads, a claim would wait for
+             * the reads already open while it refused new lookups.
+             */
+            @Test
+            @DisplayName("should wait without claiming while only CoreProtect's open reads keep a claim from starting")
+            void openReads() throws Exception {
+                Assumptions.assumeTrue(Designs.RUNTIME.isIn(Upstream.coreProtect()), "CoreProtect doesn't gate its"
+                    + " reads");
+                Class<?> runtimeType = Class.forName("net.coreprotect.services.CoreProtectRuntime");
+                Object runtime = runtimeType.getMethod("active").invoke(null);
+                AutoCloseable read = (AutoCloseable) runtimeType.getMethod("tryAcquireDatabaseRead").invoke(runtime);
+                assertNotNull(read, "a lookup's read");
+                long started = System.nanoTime();
+                try {
+                    Lease lease = bridge.lease(context, false);
+                    assertFalse(lease.isGranted());
+                    assertEquals("CoreProtect is reading the database for lookups", lease.busyReason());
+                    assertFalse(coreProtect.backgroundPurgeClaimed());
+                    // Without waiting for the read, as claiming would, for up to 5 seconds
+                    assertTrue(System.nanoTime() - started < 2_000_000_000L);
+                } finally {
+                    read.close();
+                }
+                try (Lease lease = bridge.lease(context, false)) {
+                    assertTrue(lease.isGranted());
+                    assertTrue(coreProtect.backgroundPurgeClaimed());
+                }
             }
 
             @Test
@@ -826,6 +859,48 @@ class CoreProtectPurgeTest {
             void sqlite() throws Exception {
                 useFreshDatabase();
                 purgeWithEntitySpawns();
+            }
+
+            /**
+             * Old rows that live tracked entities refer to in CoreProtect's
+             * own tables: a spawn's block row, and a kill and its entity row
+             * of one that a rollback brought back; then an old row that
+             * nothing refers to, and recent ones.
+             */
+            private void purgeKeepingLiveEntities() throws Exception {
+                long old = CUTOFF - DAY;
+                // The spawn's row has its entity_spawn row's rowid as data, as CoreProtect logs it
+                execute("INSERT INTO co_block (rowid, time, type, data, action) VALUES (1, " + old + ", 5, 1, 13),"
+                        + " (2, " + old + ", 5, 1, 3), (3, " + old + ", 1, 0, 0), (4, " + CUTOFF + ", 1, 0, 0)",
+                    "INSERT INTO co_entity (rowid, time) VALUES (1, " + old + "), (2, " + CUTOFF + ")",
+                    "INSERT INTO co_entity_spawn (time, block_rowid, kill_rowid, uuid, removed) VALUES (" + old
+                        + ", 1, NULL, 'spawned', 0), (" + old + ", NULL, 1, 'revived', 0), (" + CUTOFF
+                        + ", NULL, NULL, 'newest', 0)");
+
+                PurgeResult result = purger(context).timing(0, 1, 60_000).run(false);
+
+                assertTrue(result.completed(), () -> result.stopReason() + ": " + result.detail());
+                assertEquals(List.of(1L, 2L, 4L), longs("SELECT rowid FROM co_block ORDER BY rowid"));
+                assertEquals(List.of(1L, 2L), longs("SELECT rowid FROM co_entity ORDER BY rowid"));
+                assertEquals(List.of(1L), longs("SELECT block_rowid FROM co_entity_spawn WHERE uuid = 'spawned'"));
+                assertEquals(List.of(1L), longs("SELECT kill_rowid FROM co_entity_spawn WHERE uuid = 'revived'"));
+                assertEquals(1, result.removed());
+                assertFalse(coreProtect.backgroundPurgeClaimed());
+            }
+
+            @Test
+            @DisplayName("should keep the rows that live tracked entities refer to on SQLite")
+            void sqliteLiveEntities() throws Exception {
+                useFreshDatabase();
+                purgeKeepingLiveEntities();
+            }
+
+            @Test
+            @DisplayName("should keep the rows that live tracked entities refer to on DuckDB")
+            void duckdbLiveEntities() throws Exception {
+                coreProtect.useEngine(Engine.DUCKDB).set("ConfigHandler.duckdb", "database.duckdb");
+                useFreshDatabase();
+                purgeKeepingLiveEntities();
             }
 
             @Test

@@ -56,8 +56,9 @@ import java.util.function.Supplier;
  * <p>Each range is one statement under its own {@link Lease}, sized to hold
  * the database for less than 100 ms, followed by a pause four times as long
  * and at least {@value #MINIMUM_PAUSE_MILLIS} ms. On CoreProtect 25 the lease
- * makes rollbacks, reloads and manual purges wait, so they find the database
- * free about four fifths of the time.
+ * makes rollbacks, reloads and manual purges wait, and on later builds,
+ * lookups be refused, so they find the database free about four fifths of
+ * the time.
  *
  * <p>SQLite reuses the rowid of a table's last row once it is deleted, and
  * MySQL before 8.0 does after a restart. CoreProtect keeps rowids of some
@@ -74,10 +75,24 @@ import java.util.function.Supplier;
  * Other tables are purged completely, so a player's last chat message doesn't
  * outlive the retention.
  *
- * <p>With CoreProtect 25's entity tracking, links to removed rows are cleared
- * afterward, and orphaned {@code entity_spawn}, {@code entity_interaction}
- * and {@code entity_container} rows older than the cutoff are removed, much
- * as a manual purge does. Then DuckDB is checkpointed. ClickHouse has
+ * <p>With CoreProtect 25's entity tracking, a purge keeps, however old, the
+ * rows that live tracked entities ({@code entity_spawn} rows with
+ * {@code removed = 0}) refer to, as later CoreProtect versions' own purge
+ * does: the {@code block} row of each one's spawn ({@code block_rowid}), and
+ * for one that a rollback brought back, its kill row in {@code block} and
+ * its {@code entity} row ({@code kill_rowid}). Without them, CoreProtect's
+ * lookups and rollbacks of the entity would lose it. Each chunk checks its
+ * rows as it deletes them, so a rollback that brings an entity back between
+ * chunks keeps its rows from the next chunk on: the kill rows and
+ * {@code entity} rows through the index on {@code kill_rowid}, and a spawn's
+ * {@code block} row, which CoreProtect logs with the spawn action and the
+ * {@code entity_spawn} row's rowid as its {@code data}, through that row's
+ * primary key, since {@code block_rowid} has no index.
+ *
+ * <p>Links to removed rows are cleared afterward, and orphaned
+ * {@code entity_spawn}, {@code entity_interaction} and
+ * {@code entity_container} rows older than the cutoff are removed, much as a
+ * manual purge does. Then DuckDB is checkpointed. ClickHouse has
  * CoreProtect's own retention, which runs as one exclusive step.
  *
  * <p>A run checks every reason to stop before anything that depends on the
@@ -105,6 +120,10 @@ final class ChunkedPurge {
      * recheck queues one update for every loaded tracked entity.
      */
     static final long INVALIDATION_INTERVAL_NANOS = 30L * 1_000_000_000L;
+    /** The kill action of {@code block} rows, whose {@code data} is the killed entity's {@code entity} rowid */
+    static final int KILL_ACTION = 3;
+    /** The spawn action of {@code block} rows, whose {@code data} is the spawned entity's {@code entity_spawn} rowid */
+    static final int SPAWN_ACTION = 13;
     /**
      * How long a MySQL statement may wait on the network. A cancel can't
      * reach a server that stopped answering, and CoreProtect 25's shutdown
@@ -213,9 +232,10 @@ final class ChunkedPurge {
                 if (engine == Engine.CLICKHOUSE) {
                     purgeClickHouse();
                 } else {
+                    // Wherever the schema may link rows to entity_spawn, even while the bridge can't tell
+                    boolean keepLive = !Boolean.FALSE.equals(bridge.entitySpawnTracking());
                     for (String table : bridge.purgeableTables()) {
-                        walk(table, Kind.EXPIRED_ROWS, false, "DELETE FROM " + prefix + table
-                            + " WHERE rowid > ? AND rowid <= ? AND time >= 0 AND time < ?");
+                        walk(table, Kind.EXPIRED_ROWS, false, expiredRows(table, keepLive));
                     }
                 }
             }
@@ -259,6 +279,29 @@ final class ChunkedPurge {
         lastInvalidation = invalidationClock.getAsLong();
         invalidated = true;
         invalidationPending = false;
+    }
+
+    /**
+     * @param keepLive whether to keep the rows that live tracked entities
+     *                 refer to (see the class comment)
+     * @return the statement that deletes a range's rows older than the cutoff
+     */
+    private String expiredRows(String table, boolean keepLive) {
+        String name = prefix + table;
+        String spawn = prefix + "entity_spawn";
+        String sql = "DELETE FROM " + name + " WHERE rowid > ? AND rowid <= ? AND time >= 0 AND time < ?";
+        if (keepLive && table.equals("block")) {
+            sql += " AND NOT (" + name + ".action = " + KILL_ACTION + " AND " + name + ".type <> 0 AND EXISTS"
+                + " (SELECT 1 FROM " + spawn + " es WHERE es.removed = 0 AND es.kill_rowid = " + name + ".data))"
+                // A spawn's row, found by the primary key of the entity_spawn row that its data names
+                + " AND NOT (" + name + ".action = " + SPAWN_ACTION + " AND EXISTS (SELECT 1 FROM " + spawn + " es"
+                + " WHERE es.rowid = " + name + ".data AND es.removed = 0 AND es.block_rowid = " + name
+                + ".rowid))";
+        } else if (keepLive && table.equals("entity")) {
+            sql += " AND NOT EXISTS (SELECT 1 FROM " + spawn + " es WHERE es.removed = 0 AND es.kill_rowid = "
+                + name + ".rowid)";
+        }
+        return sql;
     }
 
     /**

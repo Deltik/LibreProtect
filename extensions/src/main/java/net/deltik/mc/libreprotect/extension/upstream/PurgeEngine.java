@@ -34,7 +34,6 @@ import net.deltik.mc.libreprotect.extension.upstream.reflect.StaticMethod;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.UpstreamClass;
 
-import java.io.File;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.List;
@@ -214,8 +213,7 @@ public abstract class PurgeEngine {
         return new PurgeEngine() {
             @Override
             public Object identity() {
-                return DatabaseIdentity.ofFile(new File(String.valueOf(path.get()), String.valueOf(file.get()))
-                    .getPath());
+                return DatabaseIdentity.ofFile(DuckDBFile.of(path.get(), file.get()).getPath());
             }
 
             @Override
@@ -286,13 +284,42 @@ public abstract class PurgeEngine {
                 "getConnection(ZZZI)Ljava/sql/Connection;");
             String range = "(JJILjava/util/List;Z)J";
             String recover = "recover(Ljava/sql/Connection;Ljava/lang/String;Ljava/lang/String;Ljava/util/UUID;)V";
-            if (Designs.CLICKHOUSE_GATE_RECOVERY.isIn(upstream)) {
+            String uuid = "Ljava/util/UUID;";
+            String writer = Names.descriptor(Names.CLICKHOUSE_WRITER_REGISTRATION);
+            boolean datasets = Designs.CLICKHOUSE_DATASETS.isIn(upstream);
+            if (datasets) {
+                upstream.relyOn("refuses without database-lock, and otherwise has the active ClickHouse database purge"
+                    + " as the only installation that uses it, which database-lock vouches for", retention);
+                upstream.relyOn("has its retention purge as the only installation that uses the dataset, once it's"
+                    + " open and has checked that it still owns it", Names.CLICKHOUSE_DATABASE,
+                    "purgeExclusive" + range);
+                relyOnRetention(upstream, "(JJILjava/util/List;ZZ)J", true, "; as the only installation, which needs"
+                    + " the exclusive catalog lock, it first opens the index again wherever any owner, this"
+                    + " installation included, left it closed for this dataset and producer or for rows from before"
+                    + " schema 6");
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "refuses without the exclusive catalog lock,"
+                    + " then opens the lookup index again wherever any owner left it closed for this dataset and"
+                    + " producer or for rows from before schema 6, but, if it finds any closed, refuses while"
+                    + " mutations of the event table are unfinished",
+                    Names.CLICKHOUSE_LOOKUP_INDEX, "recoverStale(Ljava/sql/Connection;Ljava/lang/String;"
+                        + "Ljava/lang/String;" + uuid + uuid + writer + ")V");
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "opens the lookup index again when CoreProtect"
+                    + " opens the database after a purge of this installation's, of the dataset and producer, that"
+                    + " didn't complete, under the owner of this build or of an older one, but refuses to open the"
+                    + " database while mutations of the event table are unfinished", Names.CLICKHOUSE_LOOKUP_INDEX,
+                    "recoverStartup(Ljava/sql/Connection;Ljava/lang/String;Ljava/lang/String;" + uuid + uuid + uuid
+                        + uuid + writer + ")V");
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "opens the lookup index of the dataset and"
+                    + " producer again after the owning installation's purge fails, unless mutations of the event table are"
+                    + " unfinished, which the purge's failure then reports", Names.CLICKHOUSE_LOOKUP_INDEX,
+                    "recover(Ljava/sql/Connection;Ljava/lang/String;Ljava/lang/String;" + uuid + uuid + uuid + ")V");
+            } else if (Designs.CLICKHOUSE_GATE_RECOVERY.isIn(upstream)) {
                 upstream.relyOn("refuses without database-lock, and otherwise has the active ClickHouse database purge"
                     + " as the only installation that uses it, which database-lock vouches for", retention);
                 upstream.relyOn("has its retention purge as the only installation that uses the dataset, once it's"
                     + " open and owns it", Names.CLICKHOUSE_DATABASE, "purgeExclusive" + range);
-                relyOnRetention(upstream, "(JJILjava/util/List;ZZ)J", "; as the only installation, it first opens"
-                    + " the index again wherever any installation, this one included, left it closed");
+                relyOnRetention(upstream, "(JJILjava/util/List;ZZ)J", false, "; as the only installation, it first"
+                    + " opens the index again wherever any installation, this one included, left it closed");
                 upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "opens the lookup index again wherever any"
                     + " installation left it closed, but, if it finds any closed, refuses while mutations of the event"
                     + " table are unfinished", Names.CLICKHOUSE_LOOKUP_INDEX,
@@ -310,14 +337,22 @@ public abstract class PurgeEngine {
                     + " purge", retention);
                 upstream.relyOn("has its retention purge, once it's open and owns its dataset",
                     Names.CLICKHOUSE_DATABASE, "purge" + range);
-                relyOnRetention(upstream, range, "");
+                relyOnRetention(upstream, range, false, "");
                 upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "opens the lookup index again when CoreProtect"
                     + " opens the database after a purge that didn't complete, but refuses to open the database while"
                     + " mutations of the event table are unfinished", Names.CLICKHOUSE_LOOKUP_INDEX, recover);
             }
-            upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "closes or opens the lookup index to lookups for"
-                + " the installation that owns the purge, which lookups read only while no installation's is closed",
-                Names.CLICKHOUSE_LOOKUP_INDEX, "setReady(Ljava/sql/Connection;Ljava/lang/String;Ljava/util/UUID;Z)V");
+            if (datasets) {
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "closes or opens the lookup index to lookups"
+                    + " for the installation that owns the purge, stamped with its dataset and producer, which lookups"
+                    + " read only while no installation's is closed", Names.CLICKHOUSE_LOOKUP_INDEX,
+                    "setReady(Ljava/sql/Connection;Ljava/lang/String;" + uuid + uuid + uuid + "Z)V");
+            } else {
+                upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "closes or opens the lookup index to lookups"
+                    + " for the installation that owns the purge, which lookups read only while no installation's is"
+                    + " closed", Names.CLICKHOUSE_LOOKUP_INDEX,
+                    "setReady(Ljava/sql/Connection;Ljava/lang/String;Ljava/util/UUID;Z)V");
+            }
             upstream.relyOn("cancels purges in progress, then waits for purgeRunning to clear before it closes the"
                 + " database", Names.SHUTDOWN_SERVICE, "safeShutdown(Lorg/bukkit/plugin/Plugin;)V");
             upstream.relyOn("waits, for up to 15 minutes, while purgeRunning is set", Names.SHUTDOWN_SERVICE,
@@ -328,22 +363,35 @@ public abstract class PurgeEngine {
                 + " it's called", cancel);
             upstream.relyOn("has its retention cancel its purge in progress", Names.CLICKHOUSE_DATABASE,
                 "cancelPurge()V");
-            upstream.relyOn("makes a purge in progress fail, once it has registered itself, a moment into the call;"
-                + " does nothing otherwise", Names.CLICKHOUSE_RETENTION, "cancelPurge()V");
+            upstream.relyOn("makes a purge in progress fail, once it has registered itself, a moment into the call"
+                + (datasets ? ", interrupting the thread that runs it, if another" : "") + "; does nothing otherwise",
+                Names.CLICKHOUSE_RETENTION, "cancelPurge()V");
             upstream.doc("docs/auto-purge.md", "ClickHouse purges with its columnar retention, dropping monthly"
                 + " partitions that the time range covers, and refuses to purge while database-lock is disabled");
         }
 
         /**
          * @param purge the retention's purge by its descriptor
+         * @param datasets whether CoreProtect isolates ClickHouse datasets ({@link Designs#CLICKHOUSE_DATASETS}),
+         *                 and keeps what live tracked entities refer to
          * @param exclusive what the purge does besides as the only installation, if anything
          */
-        private static void relyOnRetention(Upstream upstream, String purge, String exclusive) throws Missing {
-            upstream.relyOn("drops the monthly partitions that the time range covers, deletes the rest of its rows,"
-                + " and cleans up what they leave of entities in the time range, one purge at a time; where"
-                + " CoreProtect has a lookup index, it refuses while mutations of the event table are unfinished,"
-                + " such as an earlier purge's deletions, and closes the index to lookups until it completes, or"
-                + " fails with none unfinished" + exclusive, Names.CLICKHOUSE_RETENTION, "purge" + purge);
+        private static void relyOnRetention(Upstream upstream, String purge, boolean datasets, String exclusive)
+            throws Missing {
+            upstream.relyOn(datasets
+                    ? "drops the monthly partitions that the time range covers and that hold only this dataset and"
+                    + " producer's rows, or rows from before schema 6, unless live tracked entities refer to rows in"
+                    + " the range, deletes the rest of those rows in the range but those that live tracked entities"
+                    + " refer to, and cleans up what they leave of entities"
+                    + " in the time range, one purge at a time, failing if its installation loses write ownership or"
+                    + " its thread is interrupted; where CoreProtect has a lookup index, it refuses while mutations of"
+                    + " the event table are unfinished, such as an earlier purge's deletions, and closes the index to"
+                    + " lookups until it completes, or fails with none unfinished" + exclusive
+                    : "drops the monthly partitions that the time range covers, deletes the rest of its rows, and"
+                    + " cleans up what they leave of entities in the time range, one purge at a time; where"
+                    + " CoreProtect has a lookup index, it refuses while mutations of the event table are unfinished,"
+                    + " such as an earlier purge's deletions, and closes the index to lookups until it completes, or"
+                    + " fails with none unfinished" + exclusive, Names.CLICKHOUSE_RETENTION, "purge" + purge);
         }
 
         /**

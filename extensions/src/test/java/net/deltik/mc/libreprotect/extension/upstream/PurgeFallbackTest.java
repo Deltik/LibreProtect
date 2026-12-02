@@ -357,8 +357,8 @@ class PurgeFallbackTest {
             ClaimLeases.refused(StartResult.of("PERSISTENCE_HALTED"), context).stopReason());
         assertEquals("a rollback is running", ClaimLeases.refused(StartResult.of("ROLLBACK_RUNNING"), context)
             .busyReason());
-        assertEquals("CoreProtect is reloading the database", ClaimLeases.refused(StartResult.of("RELOAD_RUNNING"),
-            context).busyReason());
+        assertEquals("CoreProtect is reloading or reopening the database, or reading it",
+            ClaimLeases.refused(StartResult.of("RELOAD_RUNNING"), context).busyReason());
         assertEquals("interrupted", ClaimLeases.refused(StartResult.of("INTERRUPTED"), context).busyReason());
     }
 

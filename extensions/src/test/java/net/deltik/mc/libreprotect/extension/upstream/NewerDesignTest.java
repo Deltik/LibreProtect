@@ -83,13 +83,15 @@ class NewerDesignTest {
         assumeTrue(Designs.CLICKHOUSE_LOOKUP_INDEX.isIn(Upstream.coreProtect()), "needs ClickHouse's lookup index");
         Capabilities renamed = Capabilities.probe(Upstream.coreProtect().hiding(
             Names.CLICKHOUSE_LOOKUP_INDEX + "#append", Names.CLICKHOUSE_LOOKUP_INDEX + "#recover"));
+        // With isolated datasets, index rows and their recovery take the batch's ordinal and the dataset
+        boolean datasets = Designs.CLICKHOUSE_DATASETS.isIn(Upstream.coreProtect());
 
         assertEquals("CoreProtect has no ClickHouseLookupIndex.append(ClickHouseRowBinaryBuffer, ClickHouseFamily,"
-            + " int, boolean)", renamed.get(ClickHouseApi.WRITES).reason());
+            + (datasets ? " int, int, boolean)" : " int, boolean)"), renamed.get(ClickHouseApi.WRITES).reason());
         // Reading ClickHouse doesn't write the index
         assertEquals("migration-reads", renamed.get(ClickHouseApi.READS).strategy());
-        assertEquals("CoreProtect has no ClickHouseLookupIndex.recover(Connection, String, String, UUID)",
-            renamed.get(PurgeEngine.CLICKHOUSE).reason());
+        assertEquals("CoreProtect has no ClickHouseLookupIndex.recover(Connection, String, String, UUID"
+            + (datasets ? ", UUID, UUID)" : ")"), renamed.get(PurgeEngine.CLICKHOUSE).reason());
 
         // As before the index, which had nothing of it to rely on
         Capabilities before = Capabilities.probe(Upstream.coreProtect().hiding(
@@ -115,13 +117,17 @@ class NewerDesignTest {
         AssumeCapability.strategy("auto-purge.engine.clickhouse", "retention");
         assumeTrue(Designs.CLICKHOUSE_GATE_RECOVERY.isIn(Upstream.coreProtect()),
             "needs ClickHouse's lookup gate recovery");
+        // With isolated datasets, the recoveries take the dataset, and the writer registration
+        boolean datasets = Designs.CLICKHOUSE_DATASETS.isIn(Upstream.coreProtect());
         Map<String, String> missing = Map.of(
             Names.CLICKHOUSE_DATABASE + "#purgeExclusive",
             "CoreProtect has no ClickHouseDatabase.purgeExclusive(long, long, int, List, boolean)",
             Names.CLICKHOUSE_LOOKUP_INDEX + "#recoverStale",
-            "CoreProtect has no ClickHouseLookupIndex.recoverStale(Connection, String, String)",
+            "CoreProtect has no ClickHouseLookupIndex.recoverStale(Connection, String, String"
+                + (datasets ? ", UUID, UUID, ClickHouseWriterRegistration)" : ")"),
             Names.CLICKHOUSE_LOOKUP_INDEX + "#recoverStartup",
-            "CoreProtect has no ClickHouseLookupIndex.recoverStartup(Connection, String, String, UUID, UUID)");
+            "CoreProtect has no ClickHouseLookupIndex.recoverStartup(Connection, String, String, UUID, UUID"
+                + (datasets ? ", UUID, UUID, ClickHouseWriterRegistration)" : ")"));
         assertEquals(Designs.CLICKHOUSE_GATE_RECOVERY.traces().size(), missing.size());
         for (Map.Entry<String, String> trace : missing.entrySet()) {
             Choice<?> without = Capabilities.probe(Upstream.coreProtect().hiding(trace.getKey()))
@@ -129,10 +135,110 @@ class NewerDesignTest {
             assertEquals(trace.getValue(), without.reason(), trace::getKey);
         }
 
-        // Without any, the purge before it is tried, which here fails only on the retention's older shape
+        // Without any, the purge before it is tried, which here fails only on the retention's older shape; with
+        // isolated datasets, which came after it, there's no going back to it
         Choice<?> before = Capabilities.probe(Upstream.coreProtect().hiding(
             Designs.CLICKHOUSE_GATE_RECOVERY.traces().toArray(new String[0]))).get(PurgeEngine.CLICKHOUSE);
-        assertEquals("CoreProtect has no ClickHouseRetention.purge(long, long, int, List, boolean)", before.reason());
+        assertEquals(datasets ? "CoreProtect has no ClickHouseDatabase.purgeExclusive(long, long, int, List, boolean)"
+            : "CoreProtect has no ClickHouseRetention.purge(long, long, int, List, boolean)", before.reason());
+    }
+
+    @Test
+    @DisplayName("should know ClickHouse's dataset isolation by every one of its traces, and CoreProtect 24 by none")
+    void datasetsTraces() {
+        // The reviewed CoreProtect 25 has it
+        AssumeCapability.reviewedUpstream();
+        Upstream upstream = Upstream.coreProtect();
+        for (String trace : Designs.CLICKHOUSE_DATASETS.traces()) {
+            assertEquals(MULTI_ENGINE, upstream.has(trace), trace);
+        }
+    }
+
+    @Test
+    @DisplayName("should know CoreProtect's relational lock leases by every one of their traces, and CoreProtect 24 by"
+        + " none")
+    void relationalLeasesTraces() {
+        // The reviewed CoreProtect 25 has them
+        AssumeCapability.reviewedUpstream();
+        Upstream upstream = Upstream.coreProtect();
+        for (String trace : Designs.RELATIONAL_LEASES.traces()) {
+            assertEquals(MULTI_ENGINE, upstream.has(trace), trace);
+        }
+    }
+
+    @Test
+    @DisplayName("should know CoreProtect's build versions by every one of their traces, and CoreProtect 24 by none")
+    void buildVersionsTraces() {
+        // The reviewed CoreProtect 25 has them
+        AssumeCapability.reviewedUpstream();
+        Upstream upstream = Upstream.coreProtect();
+        for (String trace : Designs.BUILD_VERSIONS.traces()) {
+            assertEquals(MULTI_ENGINE, upstream.has(trace), trace);
+        }
+    }
+
+    @Test
+    @DisplayName("should know CoreProtect's keeping of live tracked entities' rows by every one of its traces, and"
+        + " CoreProtect 24 by none")
+    void liveEntityRowsTraces() {
+        // The reviewed CoreProtect 25 has it
+        AssumeCapability.reviewedUpstream();
+        Upstream upstream = Upstream.coreProtect();
+        for (String trace : Designs.LIVE_ENTITY_ROWS.traces()) {
+            assertEquals(MULTI_ENGINE, upstream.has(trace), trace);
+        }
+    }
+
+    @Test
+    @DisplayName("should rely on CoreProtect's keeping of live tracked entities' rows while any one trace of it is"
+        + " left, and not before it")
+    void liveEntityRowsRelies() {
+        AssumeCapability.strategy("auto-purge.tables", "purge-policy");
+        assumeTrue(Designs.LIVE_ENTITY_ROWS.isIn(Upstream.coreProtect()),
+            "needs CoreProtect's keeping of live tracked entities' rows");
+        Choice<?> without = Capabilities.probe(Upstream.coreProtect().hiding(Names.PURGE_FILTER + "#deleteCondition"))
+            .get(PurgeTables.CAPABILITY);
+        assertEquals("CoreProtect has no PurgeFilter.deleteCondition(String, String)", without.reason());
+
+        Choice<?> before = Capabilities.probe(Upstream.coreProtect().hiding(
+            Designs.LIVE_ENTITY_ROWS.traces().toArray(new String[0]))).get(PurgeTables.CAPABILITY);
+        assertEquals("purge-policy", before.strategy(), before::toString);
+    }
+
+    @Test
+    @DisplayName("should know CoreProtect's runtime lifecycle by every one of its traces, and CoreProtect 24 by none")
+    void runtimeTraces() {
+        // The reviewed CoreProtect 25 has them
+        AssumeCapability.reviewedUpstream();
+        Upstream upstream = Upstream.coreProtect();
+        for (String trace : Designs.RUNTIME.traces()) {
+            assertEquals(MULTI_ENGINE, upstream.has(trace), trace);
+        }
+    }
+
+    @Test
+    @DisplayName("should check CoreProtect's reads before a claim while any one trace of its runtime lifecycle is left")
+    void runtimeAnyTrace() {
+        AssumeCapability.strategy("auto-purge.coordination", "background-claims");
+        assumeTrue(Designs.RUNTIME.isIn(Upstream.coreProtect()), "needs CoreProtect's runtime lifecycle");
+        String check = Names.CORE_PROTECT_RUNTIME.replace('.', '/') + "#isLegacyPurgeBlockedOnlyByReads()Z";
+        List<String> traces = Designs.RUNTIME.traces();
+        for (String kept : traces) {
+            List<String> hidden = new ArrayList<>(traces);
+            hidden.remove(kept);
+            // A member that's left keeps its class
+            hidden.removeIf(trace -> kept.startsWith(trace + "#"));
+            Choice<?> leases = Capabilities.probe(Upstream.coreProtect().hiding(hidden.toArray(new String[0])))
+                .get(Leases.CAPABILITY);
+            // Claims either check the reads first or aren't taken at all
+            assertTrue(!leases.isAvailable() || leases.reportLines().stream().anyMatch(line -> line.contains(check)),
+                () -> "took " + leases.strategy() + " without checking reads, with only " + kept + " left");
+        }
+
+        Choice<?> before = Capabilities.probe(Upstream.coreProtect().hiding(traces.toArray(new String[0])))
+            .get(Leases.CAPABILITY);
+        assertEquals("background-claims", before.strategy(), before::toString);
+        assertTrue(before.reportLines().stream().noneMatch(line -> line.contains(check)), before::toString);
     }
 
     @Test

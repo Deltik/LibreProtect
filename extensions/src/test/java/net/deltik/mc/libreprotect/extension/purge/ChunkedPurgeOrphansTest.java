@@ -51,7 +51,8 @@ class ChunkedPurgeOrphansTest extends ChunkedPurgeFixture {
         database.execute(
             "INSERT INTO co_block (rowid, time) VALUES (1, " + old + "), (2, " + recent + ")",
             "INSERT INTO co_entity (rowid, time) VALUES (1, " + old + "), (2, " + recent + "), (3, " + recent + ")",
-            // 1: its kill is purged; 2: its kill and block stay; 3: its block is purged and it's gone;
+            // 1: alive again after a rollback of its kill, which stays; 2: its kill and block stay;
+            // 3: its block is purged and it's gone;
             // 4: gone, but interactions refer to it; 5: gone and unreferenced; 6: the same, but recent;
             // 7: alive and newest
             "INSERT INTO co_entity_spawn (rowid, time, block_rowid, kill_rowid, uuid, removed) VALUES"
@@ -80,17 +81,17 @@ class ChunkedPurgeOrphansTest extends ChunkedPurgeFixture {
         assertTrue(result.completed(), () -> result.stopReason() + ": " + result.detail());
         assertTrue(result.orphansCleaned());
         assertEquals(List.of(2L), database.rowids("block"));
-        assertEquals(List.of(2L, 3L), database.rowids("entity"));
+        assertEquals(List.of(1L, 2L, 3L), database.rowids("entity"));
         assertEquals(List.of(1L, 2L, 4L, 6L, 7L), database.rowids("entity_spawn"));
-        assertEquals(Arrays.asList(null, 2L, null, null, null),
+        assertEquals(Arrays.asList(1L, 2L, null, null, null),
             database.longs("SELECT kill_rowid FROM co_entity_spawn ORDER BY rowid"));
         assertEquals(Arrays.asList(null, 2L, null, null, null),
             database.longs("SELECT block_rowid FROM co_entity_spawn ORDER BY rowid"));
         assertEquals(List.of(1L, 3L, 4L), database.rowids("entity_interaction"));
         assertEquals(List.of(2L), database.rowids("entity_container"));
-        // block 1 and entity 1 by time; interaction 2, container 1, spawns 3 and 5 as orphans
-        assertEquals(6, result.removed());
-        assertEquals(6, bridge.rowsPurged.get());
+        // block 1 by time; interaction 2, container 1, spawns 3 and 5 as orphans
+        assertEquals(5, result.removed());
+        assertEquals(5, bridge.rowsPurged.get());
         assertTrue(bridge.exclusiveLeases.get() > 0, "orphan cleanup is exclusive");
         // Once for the chunk that removed spawns, under its lease, and once at the end
         assertEquals(1, bridge.purgedCallsUnderLease.get());
@@ -130,7 +131,7 @@ class ChunkedPurgeOrphansTest extends ChunkedPurgeFixture {
 
         assertTrue(result.completed(), () -> result.stopReason() + ": " + result.detail());
         assertFalse(result.orphansCleaned(), "a later run looks again");
-        assertEquals(2, result.removed(), "block 1 and entity 1 by time");
+        assertEquals(1, result.removed(), "block 1 by time, but not entity 1, which a live entity refers to");
         assertEquals(0, bridge.exclusiveLeases.get());
         assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L), database.rowids("entity_spawn"));
 

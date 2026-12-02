@@ -68,6 +68,7 @@ public abstract class Leases {
     static final int CONNECTION_WAIT_MILLIS = 1000;
     static final String GATE_BUSY = "the consumer or a lookup is using the database";
     static final String NO_CONNECTION = "no database connection is available";
+    static final String READS_BUSY = "CoreProtect is reading the database for lookups";
 
     Leases() {
     }
