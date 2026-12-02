@@ -48,6 +48,8 @@ import net.deltik.mc.libreprotect.extension.upstream.reflect.Upstream;
 import net.deltik.mc.libreprotect.extension.upstream.reflect.UpstreamClass;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -238,8 +240,23 @@ public final class JdbcEndpoints implements EngineEndpoints {
         switch (engine) {
             case SQLITE:
                 return Connectors.sqlite(settings.file());
-            case DUCKDB:
-                return Connectors.duckdb(settings.file(), target.duckDB.properties(settings.file()));
+            case DUCKDB: {
+                File file = settings.file();
+                Connector duckDB = Connectors.duckdb(file, target.duckDB.properties(file));
+                // As CoreProtect creates the folder of its DuckDB file, which duckdb-file may name, to open it
+                return () -> {
+                    File folder = file.getAbsoluteFile().getParentFile();
+                    if (folder != null) {
+                        try {
+                            Files.createDirectories(folder.toPath());
+                        } catch (IOException e) {
+                            throw new SQLException("Can't create the folder of the DuckDB target " + file + ": " + e,
+                                e);
+                        }
+                    }
+                    return duckDB.open();
+                };
+            }
             default:
                 return Connectors.mysql(settings.host(), settings.port(), settings.database(), settings.username(),
                     settings.password(), settings.tls());

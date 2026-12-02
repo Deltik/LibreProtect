@@ -122,8 +122,7 @@ public final class EngineSide {
             case DUCKDB: {
                 StaticField path = handler.staticField("path", String.class);
                 StaticField duckDB = handler.staticField("duckdb", String.class);
-                return prefix -> DatabaseSettings.embedded(Engine.DUCKDB, new File((String) path.get(),
-                    (String) duckDB.get()));
+                return prefix -> DatabaseSettings.embedded(Engine.DUCKDB, DuckDBFile.of(path.get(), duckDB.get()));
             }
             case MYSQL: {
                 StaticField host = handler.staticField("host", String.class);
