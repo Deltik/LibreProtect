@@ -29,9 +29,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -44,6 +46,12 @@ import java.util.function.Supplier;
  * them, so the server stays usable. Rows at or after the cutoff are never
  * deleted: every delete is limited to {@code time >= 0 AND time < cutoff},
  * the range a manual purge uses.
+ *
+ * <p>The tables are walked in CoreProtect's order, except that {@code block}
+ * always comes before {@code entity}, whose rows its kill rows refer to, as
+ * later CoreProtect versions list them: a run that stops between the two then
+ * leaves old {@code entity} rows behind, rather than kill rows whose entities
+ * are gone.
  *
  * <p>Each table is walked in rowid ranges. Rowids follow insertion order on
  * SQLite, MySQL and DuckDB, which CoreProtect relies on too, so a table is
@@ -87,7 +95,8 @@ import java.util.function.Supplier;
  * {@code entity} rows through the index on {@code kill_rowid}, and a spawn's
  * {@code block} row, which CoreProtect logs with the spawn action and the
  * {@code entity_spawn} row's rowid as its {@code data}, through that row's
- * primary key, since {@code block_rowid} has no index.
+ * primary key, since {@code block_rowid} has no index on DuckDB, nor on
+ * any engine before later CoreProtect 25 builds.
  *
  * <p>Links to removed rows are cleared afterward, and orphaned
  * {@code entity_spawn}, {@code entity_interaction} and
@@ -234,7 +243,7 @@ final class ChunkedPurge {
                 } else {
                     // Wherever the schema may link rows to entity_spawn, even while the bridge can't tell
                     boolean keepLive = !Boolean.FALSE.equals(bridge.entitySpawnTracking());
-                    for (String table : bridge.purgeableTables()) {
+                    for (String table : blockBeforeEntity(bridge.purgeableTables())) {
                         walk(table, Kind.EXPIRED_ROWS, false, expiredRows(table, keepLive));
                     }
                 }
@@ -279,6 +288,22 @@ final class ChunkedPurge {
         lastInvalidation = invalidationClock.getAsLong();
         invalidated = true;
         invalidationPending = false;
+    }
+
+    /**
+     * @return the tables in the same order, but with {@code block} before
+     *         {@code entity}, which CoreProtect 25.0 lists the other way around
+     */
+    static List<String> blockBeforeEntity(List<String> tables) {
+        int block = tables.indexOf("block");
+        int entity = tables.indexOf("entity");
+        if (block < 0 || entity < 0 || block < entity) {
+            return tables;
+        }
+        List<String> ordered = new ArrayList<>(tables);
+        ordered.remove(block);
+        ordered.add(entity, "block");
+        return ordered;
     }
 
     /**

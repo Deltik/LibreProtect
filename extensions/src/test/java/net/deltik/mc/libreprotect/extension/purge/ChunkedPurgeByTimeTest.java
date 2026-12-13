@@ -306,4 +306,16 @@ class ChunkedPurgeByTimeTest extends ChunkedPurgeFixture {
         assertEquals(10, database.rowids("block").size());
         assertEquals(0, bridge.purgedCalls.get());
     }
+
+    @Test
+    @DisplayName("should walk block before entity, whose rows its kill rows refer to, whatever CoreProtect's order")
+    void blockBeforeEntity() {
+        // CoreProtect 25.0's order, and later builds'
+        assertEquals(List.of("chat", "command", "block", "entity", "skull"),
+            ChunkedPurge.blockBeforeEntity(List.of("chat", "command", "entity", "block", "skull")));
+        List<String> later = List.of("chat", "block", "command", "entity");
+        assertSame(later, ChunkedPurge.blockBeforeEntity(later));
+        List<String> withoutEntity = List.of("block", "chat");
+        assertSame(withoutEntity, ChunkedPurge.blockBeforeEntity(withoutEntity));
+    }
 }

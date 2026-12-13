@@ -71,7 +71,7 @@ public final class PurgeTables {
             "getPurgeableTables", List.class);
         boolean keepsLiveEntityRows = Designs.LIVE_ENTITY_ROWS.isIn(upstream);
         upstream.relyOn("lists the tables whose rows older than a purge's time it removes, by their time column,"
-            + " block before entity, whose rows block's kill rows refer to"
+            + " block and entity among them, whose rows block's kill rows refer to"
             + (keepsLiveEntityRows ? ", but the block and entity rows that live tracked entities refer to" : ""),
             tables);
         upstream.relyOnSince(Designs.LIVE_ENTITY_ROWS, "keeps, of the block rows in a purge's time range, those whose rowid"
@@ -79,7 +79,8 @@ public final class PurgeTables {
             + " than 0) whose data one has as its kill_rowid; and of the entity rows, those whose rowid one has as its"
             + " kill_rowid", Names.PURGE_FILTER, "deleteCondition(Ljava/lang/String;Ljava/lang/String;)"
             + "Ljava/lang/String;");
-        // How auto-purge finds a live spawn's block row by primary key, since block_rowid has no index
+        // How auto-purge finds a live spawn's block row by primary key, since block_rowid has no index on DuckDB,
+        // nor on any engine before later CoreProtect 25 builds
         upstream.relyOn("logs an entity's spawn as a block row with the spawn action, 13, and the rowid of the"
             + " entity's entity_spawn row as its data, which that entity_spawn row's block_rowid then links to",
             ENTITY_SPAWN_LOGGER, "logIdentity(Lnet/coreprotect/database/ConsumerWriteBatch;Ljava/lang/String;"
