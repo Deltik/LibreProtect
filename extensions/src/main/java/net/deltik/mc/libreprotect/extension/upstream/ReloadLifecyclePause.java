@@ -90,7 +90,7 @@ final class ReloadLifecyclePause implements Pause {
         upstream.relyOn("takes the database lifecycle's write lock for the calling thread, which keeps the"
             + " consumer's batches and other threads' connections out", lock);
         upstream.relyOn("releases the write lock only on the thread that holds it, and resumes persistence if asked,"
-            + " unless persistence is halted", end);
+            + " though halted persistence stays halted", end);
         upstream.relyOn("stops saving events until CoreProtect restarts", halt);
         upstream.relyOn("gives a copy of the signal that completes once shutdown blocks reloads", shutdownSignal);
         upstream.relyOn("waits until every connection it handed out is closed", awaitDrain);

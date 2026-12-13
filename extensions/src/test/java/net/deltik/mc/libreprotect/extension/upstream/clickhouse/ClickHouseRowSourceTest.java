@@ -415,12 +415,17 @@ class ClickHouseRowSourceTest {
         }
     }
 
+    /**
+     * CoreProtect 25.0's views show every row of a table, and later ones
+     * leave out those without an action. A source copies what they show.
+     */
     @Nested
     @DisplayName("Sign rows that CoreProtect's views leave out")
     class HiddenSigns {
 
         @Test
-        @DisplayName("should name sign rows without an action before copying, and how to keep them")
+        @DisplayName("should name sign rows without an action before copying, where CoreProtect's views leave them"
+            + " out, and how to keep them")
         void withoutAction() throws SQLException {
             // As earlier LibreProtect builds copied them from CoreProtect before 2.19
             server.insertEvent(prefix, "sign", 3, sign(null));
@@ -430,6 +435,15 @@ class ClickHouseRowSourceTest {
             rollback.put("rolled_back", 1);
             server.insertEvent(prefix, "sign", 3, rollback);
 
+            if (shown(3)) {
+                assertEquals(new TableStats(2, 3, 4), source.stats("sign"));
+                List<String> columns = source.columns("sign");
+                Row kept = source.read("sign", columns, 0, 10).get(0);
+                assertEquals(3, kept.rowId());
+                assertNull(kept.values()[columns.indexOf("action")]);
+                assertEquals(1L, kept.values()[columns.indexOf("rolled_back")]);
+                return;
+            }
             SQLDataException e = assertThrows(SQLDataException.class, () -> source.stats("sign"));
             String remedy = "ALTER TABLE " + reads.qualified(server.config().database(), prefix + "event_data")
                 + " UPDATE action = 0 WHERE family = 'sign' AND action IS NULL AND user_id IS NOT NULL SETTINGS"
@@ -451,15 +465,24 @@ class ClickHouseRowSourceTest {
         }
 
         @Test
-        @DisplayName("should copy signs whose rows without an action only update their state")
+        @DisplayName("should copy signs whose rows without an action only update their state, as CoreProtect's"
+            + " views show them")
         void stateOnly() throws SQLException {
             server.insertEvent(prefix, "sign", 4, sign(1));
-            // A rollback of a row that was purged since, which CoreProtect leaves out too
+            // A rollback of a row that was purged since
             Map<String, Object> rollback = located(1_600_000_000L, null, 1, 5, null, 7);
             rollback.put("rolled_back", 1);
             server.insertEvent(prefix, "sign", 2, rollback);
 
-            assertEquals(new TableStats(1, 4, 4), source.stats("sign"));
+            assertEquals(shown(2) ? new TableStats(2, 2, 4) : new TableStats(1, 4, 4), source.stats("sign"));
+        }
+
+        /**
+         * @return whether CoreProtect's sign view shows the row
+         */
+        private boolean shown(long rowId) throws SQLException {
+            return server.queryLong("SELECT count() FROM " + server.table(prefix, "sign") + " WHERE rowid = "
+                + rowId) > 0;
         }
 
         private Map<String, Object> sign(Integer action) {

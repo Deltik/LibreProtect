@@ -203,7 +203,8 @@ public abstract class PurgeEngine {
         StaticMethod<Boolean, RuntimeException> request = recovery.staticMethod("request", boolean.class,
             Throwable.class);
         StaticMethod<Boolean, RuntimeException> pending = recovery.staticMethod("isPending", boolean.class);
-        upstream.relyOn("has CoreProtect reopen DuckDB after a failure that needs it, and says whether it will",
+        upstream.relyOn("has CoreProtect reopen DuckDB after a failure that needs it, or halt persistence once its"
+            + " attempts are used up, and says whether the failure needs either",
             request);
         UpstreamClass handler = upstream.type(Names.CONFIG_HANDLER);
         StaticField path = handler.staticField("path", String.class);
@@ -335,12 +336,13 @@ public abstract class PurgeEngine {
             } else {
                 upstream.relyOn("refuses without database-lock, and otherwise has the active ClickHouse database"
                     + " purge", retention);
-                upstream.relyOn("has its retention purge, once it's open and owns its dataset",
-                    Names.CLICKHOUSE_DATABASE, "purge" + range);
+                upstream.relyOn("has its retention purge, once it's open and still holds this installation's writer"
+                    + " registration", Names.CLICKHOUSE_DATABASE, "purge" + range);
                 relyOnRetention(upstream, range, false, "");
                 upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "opens the lookup index again when CoreProtect"
-                    + " opens the database after a purge that didn't complete, but refuses to open the database while"
-                    + " mutations of the event table are unfinished", Names.CLICKHOUSE_LOOKUP_INDEX, recover);
+                    + " opens the database after a purge of this installation's that didn't complete, but refuses to"
+                    + " open the database while mutations of the event table are unfinished",
+                    Names.CLICKHOUSE_LOOKUP_INDEX, recover);
             }
             if (datasets) {
                 upstream.relyOnSince(Designs.CLICKHOUSE_LOOKUP_INDEX, "closes or opens the lookup index to lookups"
@@ -364,7 +366,8 @@ public abstract class PurgeEngine {
             upstream.relyOn("has its retention cancel its purge in progress", Names.CLICKHOUSE_DATABASE,
                 "cancelPurge()V");
             upstream.relyOn("makes a purge in progress fail, once it has registered itself, a moment into the call"
-                + (datasets ? ", interrupting the thread that runs it, if another" : "") + "; does nothing otherwise",
+                + (datasets ? ", interrupting the thread that runs it, if another; does nothing otherwise"
+                : "; otherwise does nothing, or on some builds makes the open database's later purges fail"),
                 Names.CLICKHOUSE_RETENTION, "cancelPurge()V");
             upstream.doc("docs/auto-purge.md", "ClickHouse purges with its columnar retention, dropping monthly"
                 + " partitions that the time range covers, and refuses to purge while database-lock is disabled");
@@ -380,9 +383,10 @@ public abstract class PurgeEngine {
             throws Missing {
             upstream.relyOn(datasets
                     ? "drops the monthly partitions that the time range covers and that hold only this dataset and"
-                    + " producer's rows, or rows from before schema 6, unless live tracked entities refer to rows in"
-                    + " the range, deletes the rest of those rows in the range but those that live tracked entities"
-                    + " refer to, and cleans up what they leave of entities"
+                    + " producer's rows, or rows from before schema 6, but on later builds not those that hold rows"
+                    + " that live tracked entities refer to, and on earlier ones none while live tracked entities refer"
+                    + " to rows in the range, deletes the rest of those rows in the range but those that live tracked"
+                    + " entities refer to, and cleans up what they leave of entities"
                     + " in the time range, one purge at a time, failing if its installation loses write ownership or"
                     + " its thread is interrupted; where CoreProtect has a lookup index, it refuses while mutations of"
                     + " the event table are unfinished, such as an earlier purge's deletions, and closes the index to"
@@ -390,8 +394,9 @@ public abstract class PurgeEngine {
                     : "drops the monthly partitions that the time range covers, deletes the rest of its rows, and"
                     + " cleans up what they leave of entities in the time range, one purge at a time; where"
                     + " CoreProtect has a lookup index, it refuses while mutations of the event table are unfinished,"
-                    + " such as an earlier purge's deletions, and closes the index to lookups until it completes, or"
-                    + " fails with none unfinished" + exclusive, Names.CLICKHOUSE_RETENTION, "purge" + purge);
+                    + " such as an earlier purge's deletions, and closes the index to lookups until it completes, or,"
+                    + " if it fails, until it opens it again with none unfinished or CoreProtect next opens the"
+                    + " database" + exclusive, Names.CLICKHOUSE_RETENTION, "purge" + purge);
         }
 
         /**

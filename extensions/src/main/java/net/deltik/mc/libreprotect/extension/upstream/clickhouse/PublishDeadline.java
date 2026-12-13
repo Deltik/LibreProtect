@@ -38,9 +38,8 @@ import java.util.function.BooleanSupplier;
  * aborted ({@link #abort()}).
  *
  * <p>How long CoreProtect retries a publication that ClickHouse refuses is
- * its own choice: some of its development builds retried until it succeeded,
- * for as long as the server ran, and later ones give up after a few
- * attempts. Retrying for long suits its consumer, but a migration holds
+ * its own choice: CoreProtect 25.0 retries until it succeeds, for as long as
+ * the server runs, and later builds give up after a few attempts. Retrying for long suits its consumer, but a migration holds
  * persistence paused meanwhile, so a refusal that never clears (a missing
  * grant, a memory limit, a setting the server doesn't know) would stall the
  * server's logging for good, and hold up its shutdown. This bounds it either

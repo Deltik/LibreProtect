@@ -64,10 +64,11 @@ public final class ConfigLock {
     private static final Map<String, String> HOLDERS = new HashMap<>();
 
     static {
-        HOLDERS.put("resolveMissingIdentifierId", "resolves an identifier that its caches lack: in a consumer batch,"
-            + " staging it there and inserting block data through the batch's connection; otherwise reading it from"
-            + " ClickHouse, or block data from the database, reloading that kind's whole cache, or allocating a new"
-            + " one, which on ClickHouse it publishes before caching it; while holding the lock on ConfigHandler");
+        HOLDERS.put("resolveMissingIdentifierId", "resolves an identifier that its caches lack: on later builds, in"
+            + " a consumer batch, staging it there and inserting block data through the batch's connection; otherwise"
+            + " reading it from ClickHouse, or on later builds block data from the database, reloading that kind's"
+            + " whole cache, or allocating a new one, which on ClickHouse CoreProtect 25.0 queues the map row of, and"
+            + " later builds publish, before caching it; while holding the lock on ConfigHandler");
         HOLDERS.put("cachePublishedIdentifier", "caches an identifier once ClickHouse has published it, raising the"
             + " counter, while holding the lock on ConfigHandler");
         HOLDERS.put("reloadAndGetId", "reloads a kind's whole identifier cache to look one up, when database-lock"

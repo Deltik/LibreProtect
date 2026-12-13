@@ -94,7 +94,9 @@ final class ClickHouseColumns {
      * lookups leave a row out, taking it for an update of an event's state,
      * which sets nothing else, rather than for an event (see
      * {@link ClickHouseApi}); its lookups of entity_interaction skip rows
-     * without an action that its view shows
+     * without an action that its view shows. CoreProtect 25.0's views still
+     * show such rows, but later ones don't, so a sink refuses them on every
+     * build rather than write what an upgrade would hide.
      */
     static final Map<String, String> SHOWN_WITH = Map.of("block", "action", "container", "action",
         "entity_container", "action", "entity_interaction", "action", "item", "action", "sign", "action",

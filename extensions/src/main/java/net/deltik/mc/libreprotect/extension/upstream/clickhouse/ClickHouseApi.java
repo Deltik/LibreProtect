@@ -96,9 +96,9 @@ public final class ClickHouseApi {
     static final String BATCH_RECEIPT_FAMILY = "_batch_receipt";
 
     private static final String VIEWS = "creates a view of the event table per CoreProtect table, named after the"
-        + " table, with rowid and the table's own column names, showing every row of the table, except that the"
-        + " views of block, container, entity_container, item and sign leave out rows without an action, and"
-        + " entity_spawn's those without an origin_x; the keys that views add for lookups, such as location keys,"
+        + " table, with rowid and the table's own column names, showing every row of the table, except that, on"
+        + " builds after 25.0, the views of block, container, entity_container, item and sign leave out rows"
+        + " without an action, and entity_spawn's those without an origin_x; the keys that views add for lookups, such as location keys,"
         + " have names that start with _key_, and the user view shows a missing UUID as ''";
 
     private final Class<?> familyType;
@@ -157,8 +157,9 @@ public final class ClickHouseApi {
             StaticMethod<?, ?> remote = reconciler.staticMethod("readRemote", marks.type(), Connection.class,
                 String.class, String.class, UUID.class, UUID.class);
             upstream.relyOn("reads the largest row ID that ClickHouse recorded for each table of a dataset, purged"
-                + " rows included, which CoreProtect continues after when its producer opens the namespace, and"
-                + " refuses a namespace that another dataset or producer wrote", remote);
+                + " rows included, or on later builds that its writers reserved, which CoreProtect continues after"
+                + " when its producer opens the namespace, and refuses a namespace that another dataset or producer"
+                + " wrote", remote);
             readRemote = bind(remote, Object.class, Connection.class, String.class, String.class, UUID.class,
                 UUID.class);
             UpstreamClass identity = upstream.type(Names.CLICKHOUSE_STORAGE_IDENTITY);
@@ -705,7 +706,8 @@ public final class ClickHouseApi {
             }
             UpstreamClass version = upstream.typeIfPresent(Names.BUILD_VERSION);
             Class<?> versionType = version.exists() ? version.type() : Object.class;
-            buildVersion = upstream.typeIfPresent(Names.PATCH).staticMethodSince(Designs.BUILD_VERSIONS,
+            // Every CoreProtect has Patch, but only those with build versions this method of it
+            buildVersion = upstream.type(Names.PATCH).staticMethodSince(Designs.BUILD_VERSIONS,
                 "currentPluginBuildVersion", versionType);
             if (buildVersion.exists()) {
                 buildVersionDisplay = version.method("display", String.class);
@@ -856,9 +858,10 @@ public final class ClickHouseApi {
                     "initialize(" + Names.descriptor(Names.CLICKHOUSE_JDBC_CONFIG) + "Ljava/lang/String;)" + database);
             }
             upstream.relyOn("assigns a new identifier above the largest assigned or reserved, under the lock on"
-                + " ConfigHandler, and on ClickHouse publishes it before caching it; outside the consumer's and the"
-                + " write lock holder's own writes, it assigns none and gives -1 while a database reload pauses"
-                + " persistence, and on ClickHouse also while another thread holds the database write lock",
+                + " ConfigHandler, and on ClickHouse publishes it before caching it, where CoreProtect 25.0 queues its"
+                + " map row before caching it instead; on later builds, outside the consumer's and the write lock"
+                + " holder's own writes, it assigns none and gives -1 while a database reload pauses persistence, and"
+                + " on ClickHouse also while another thread holds the database write lock",
                 Names.CONFIG_HANDLER, "resolveIdentifierId(Lnet/coreprotect/config/ConfigHandler$CacheType;"
                     + "Ljava/lang/String;Z)I");
             upstream.relyOn("records an assigned identifier among the assigned ones and raises the counter to it",
@@ -1112,7 +1115,7 @@ public final class ClickHouseApi {
 
     /**
      * A {@code ClickHouseHighWaterMarks}: the largest row ID that ClickHouse
-     * recorded for each table.
+     * recorded for each table, or on later builds that its writers reserved.
      */
     public static final class HighWaterMarks {
         private final ClickHouseApi api;

@@ -98,8 +98,8 @@ final class DatabaseTypeSelection implements Selection {
         lock = MigrationProtocol.need(upstream, ConfigLock.CAPABILITY);
 
         upstream.relyOn("loads the database that databaseType and the loaded settings select, on later builds claiming"
-            + " the lease on its lock row, keeping the identifier maps and their counters, though it clears the"
-            + " mapping cache by table prefix, and throws if it can't", loadDatabase);
+            + " the lease on its lock row, keeping the identifier maps and their counters, though on later builds it"
+            + " clears the mapping cache by table prefix, and throws if it can't", loadDatabase);
         upstream.relyOn("closes the database in use first, and refuses one with the unfinished migration's status"
             + " unless a migration activates it by handing it a prepared database", checkedLoad(handler));
         upstream.relyOn("releases the lease on the lock row of the database it closes, where it holds one, and closes"

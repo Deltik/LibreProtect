@@ -39,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -285,12 +286,21 @@ class PublishDeadlineTest {
         }
 
         @Test
-        @DisplayName("CoreProtect's writer gives up on a refused publication by itself")
+        @DisplayName("CoreProtect's writer gives up on a refused publication by itself, or on CoreProtect 25.0,"
+            + " once the server stops running")
         void givesUp() throws Exception {
             coreProtect.set("ConfigHandler.serverRunning", true);
+            // As PublishDeadline's Javadoc says, CoreProtect 25.0's writer retries for as long as the server runs
+            boolean whileRunning = Upstream.coreProtect().has(Names.CLICKHOUSE_BATCH_PUBLISHER
+                + "#shouldContinueRecovery");
             try (UnreachablePublication publication = new UnreachablePublication(api, controlDirectory)) {
                 Future<SQLException> publishing = executor.submit(
                     () -> assertThrows(SQLException.class, publication::publish));
+                if (whileRunning) {
+                    assertThrows(TimeoutException.class, () -> publishing.get(3, TimeUnit.SECONDS),
+                        "CoreProtect's writer no longer retries for as long as the server runs");
+                    coreProtect.set("ConfigHandler.serverRunning", false);
+                }
 
                 // If it retries for as long as the server runs again, only the deadline's limit ends a publication
                 // that ClickHouse keeps refusing, and PublishDeadline's Javadoc should say so

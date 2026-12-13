@@ -191,7 +191,8 @@ final class ClickHouseRowSource implements RowSource {
 
     /**
      * The highest row ID ClickHouse has recorded for the table: the largest
-     * among its rows, including rows that were purged since. That's what
+     * among its rows, including rows that were purged since, or on later
+     * builds, that its writers reserved, which may be higher. That's what
      * CoreProtect continues after when it starts on this database. Read once,
      * when first asked.
      */
@@ -421,10 +422,12 @@ final class ClickHouseRowSource implements RowSource {
     /**
      * CoreProtect from before 2.19 left the action of older sign rows unset,
      * earlier LibreProtect builds copied such rows into ClickHouse as they
-     * were, and CoreProtect's views now leave them out. A copy would lose
-     * them, with nothing for validation to see, so name them up front. The
-     * rows that CoreProtect writes to update an event's state have no action
-     * either, but no user.
+     * were, and CoreProtect's views after 25.0 leave them out. A copy would
+     * lose them, with nothing for validation to see, so name them up front.
+     * The rows that CoreProtect writes to update an event's state have no
+     * action either, but no user. CoreProtect 25.0's views show them all,
+     * and a copy keeps them. A view either leaves out all of them or none,
+     * so one that shows any loses none.
      */
     private void checkSignActions() throws SQLException {
         if (signActionsChecked) {
@@ -432,12 +435,13 @@ final class ClickHouseRowSource implements RowSource {
         }
         String events = api.qualified(database, prefix + "event_data");
         long hidden;
-        try (Connection connection = connection();
-             PreparedStatement statement = connection.prepareStatement("SELECT count() FROM " + events
-                 + " WHERE family = 'sign' AND action IS NULL AND user_id IS NOT NULL");
-             ResultSet resultSet = statement.executeQuery()) {
-            resultSet.next();
-            hidden = resultSet.getLong(1);
+        try (Connection connection = connection()) {
+            hidden = count(connection, "SELECT count() FROM " + events
+                + " WHERE family = 'sign' AND action IS NULL AND user_id IS NOT NULL");
+            if (hidden > 0 && count(connection, "SELECT count() FROM " + view("sign")
+                + " WHERE action IS NULL AND " + ClickHouseColumns.quote("user") + " IS NOT NULL") > 0) {
+                hidden = 0;
+            }
         }
         if (hidden > 0) {
             throw new SQLDataException(String.format(Locale.ROOT, "ClickHouse has %,d sign row%s without an action,"
@@ -448,6 +452,14 @@ final class ClickHouseRowSource implements RowSource {
                 + " mutations_sync = 2", hidden, hidden == 1 ? "" : "s", events));
         }
         signActionsChecked = true;
+    }
+
+    private static long count(Connection connection, String sql) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet resultSet = statement.executeQuery()) {
+            resultSet.next();
+            return resultSet.getLong(1);
+        }
     }
 
     private static void duplicates(Connection connection, String view, String column, String description,
