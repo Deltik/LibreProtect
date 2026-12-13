@@ -76,6 +76,9 @@ public final class Connectors {
      *   <li>{@code TINYINT(1)} stays a number rather than a boolean.</li>
      *   <li>Connecting and the server's greeting have to be quick, and each
      *       statement's answer comes within half an hour.</li>
+     *   <li>The server can't have the driver read local files or URLs, nor
+     *       have it deserialize Java objects it sends, as later CoreProtect
+     *       25 builds' own connections don't allow either.</li>
      * </ul>
      */
     public static Connector mysql(String host, int port, String database, String username, String password,
@@ -93,6 +96,9 @@ public final class Connectors {
             properties.setProperty("useServerPrepStmts", "true");
             properties.setProperty("rewriteBatchedStatements", "true");
             properties.setProperty("tinyInt1isBit", "false");
+            properties.setProperty("allowLoadLocalInfile", "false");
+            properties.setProperty("allowUrlInLocalInfile", "false");
+            properties.setProperty("autoDeserialize", "false");
             properties.setProperty("connectTimeout", Integer.toString(MYSQL_CONNECT_TIMEOUT_MILLIS));
             // The greeting is read under the socket timeout, not the connect timeout
             properties.setProperty("socketTimeout", Integer.toString(MYSQL_HANDSHAKE_TIMEOUT_MILLIS));
