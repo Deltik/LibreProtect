@@ -386,16 +386,21 @@ class JdbcTest {
         }
 
         @Test
-        @DisplayName("should read one more once DuckDB reopened the file, which is the safe direction")
+        @DisplayName("should read the last row ID handed out once DuckDB reopened the file, or before DuckDB 2,"
+            + " one more, which is the safe direction")
         void afterReopening() throws SQLException {
             File file = file("reopened.duckdb");
+            int major;
             try (Connection first = duckdb(file).open()) {
                 seed(first);
+                // Such as v1.4.5; the driver's getDatabaseMajorVersion() says 1 for every version
+                String version = first.getMetaData().getDatabaseProductVersion();
+                major = Integer.parseInt(version.replaceFirst("^v?(\\d+).*$", "$1"));
             }
             try (JdbcRowSource source = new JdbcRowSource(Dialect.DUCKDB, duckdb(file), true, true, "co_",
                 List.of("thing"))) {
-                // DuckDB keeps a sequence's next value in the file, and reports it as the last one
-                assertEquals(OptionalLong.of(16), source.highWater("thing"));
+                // DuckDB before 2 keeps a sequence's next value in the file, and reports it as the last one
+                assertEquals(OptionalLong.of(major < 2 ? 16 : 15), source.highWater("thing"));
             }
         }
     }

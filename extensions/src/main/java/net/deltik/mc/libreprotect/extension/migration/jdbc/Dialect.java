@@ -220,10 +220,11 @@ public enum Dialect {
 
         /**
          * The sequence's last value, or one less than its start if it was
-         * never used. DuckDB doesn't keep the last value in the file: once
-         * reopened, a sequence reports the next value it will hand out as its
-         * last one, so the mark reads one higher than the last row ID handed
-         * out. That's the safe direction: the target continues one row ID later.
+         * never used. DuckDB before 2 doesn't keep the last value in the
+         * file: once reopened, a sequence reports the next value it will hand
+         * out as its last one, so the mark reads one higher than the last row
+         * ID handed out. That's the safe direction: the target continues one
+         * row ID later.
          */
         @Override
         OptionalLong highWater(Connection connection, String prefix, String table) throws SQLException {
