@@ -190,8 +190,9 @@ final class AutoPurgeChecks {
         suite.check("0".equals(run.result("auto-purge.rows.a")), "row A, before the cutoff, is gone" + on);
         suite.check("1".equals(run.result("auto-purge.rows.b")), "row B, at the cutoff and not its table's newest, remains" + on);
         suite.check("1".equals(run.result("auto-purge.rows.c")), "row C, after the cutoff, remains" + on);
-        // Where CoreProtect's own purge keeps the rows that live tracked entities refer to, D's live spawn keeps D
-        boolean keepsLive = orphans && "true".equals(run.result("auto-purge.keeps.live"));
+        // Wherever CoreProtect tracks entities, D's live spawn keeps D, as later CoreProtect versions' own purge
+        // does, even on CoreProtect 25.0, whose own purge doesn't
+        boolean keepsLive = orphans;
         suite.check((keepsLive ? "1" : "0").equals(run.result("auto-purge.rows.d")), "row D, before the cutoff, "
             + (keepsLive ? "remains, since a live tracked entity refers to it" : "is gone") + on);
         if (orphans) {
@@ -201,9 +202,8 @@ final class AutoPurgeChecks {
                 "the orphan cleanup cleared a despawned entity's link to row A (" + run.result("auto-purge.linked.block")
                     + ")" + on);
             String live = run.result("auto-purge.live.block");
-            suite.check(keepsLive ? String.valueOf(run.result("auto-purge.block.d")).equals(live) : "null".equals(live),
-                "the orphan cleanup " + (keepsLive ? "kept" : "cleared") + " a live entity's link to row D (" + live
-                    + ")" + on);
+            suite.check(String.valueOf(run.result("auto-purge.block.d")).equals(live),
+                "the orphan cleanup kept a live entity's link to row D (" + live + ")" + on);
         }
 
         long removed = number(run, "auto-purge.removed");

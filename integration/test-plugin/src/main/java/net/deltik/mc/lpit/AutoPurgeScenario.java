@@ -45,10 +45,9 @@ import java.util.List;
  * to, which the purge's orphan cleanup must remove; a newer despawned one
  * linked to A's block row, whose link it must clear once A is gone; and a
  * newer live one linked to D's, which then becomes the spawn's own row, as
- * CoreProtect logs one, which keeps D where CoreProtect's own purge keeps
- * the rows of live tracked entities ({@code keeps.live}), and otherwise
- * loses its link too. D is then counted in the database, since lookups
- * don't list spawn rows.
+ * CoreProtect logs one, which keeps D and its link, as later CoreProtect
+ * versions' own purge keeps the rows of live tracked entities. D is then
+ * counted in the database, since lookups don't list spawn rows.
  *
  * <p>The purge goes through {@code AutoPurgeService.runNow}, LibreProtect's
  * hook for this test, which runs on the auto-purge thread with every stop
@@ -57,8 +56,8 @@ import java.util.List;
  * stored, {@code cutoff}, {@code removed} (runNow's count), {@code rows.a},
  * {@code rows.b}, {@code rows.c} and {@code rows.d} (lookups afterward),
  * and for orphans {@code orphan.rows}, {@code linked.block},
- * {@code live.block}, {@code block.d} and {@code keeps.live}. {@code /co status} runs
- * last, between {@code [LPIT]} markers.
+ * {@code live.block} and {@code block.d}. {@code /co status} runs last,
+ * between {@code [LPIT]} markers.
  *
  * <p>Step {@code auto-purge.interrupt} (SQLite) seeds
  * {@code auto-purge.interrupt.rows} (default 30,000) block rows from long
@@ -259,7 +258,6 @@ final class AutoPurgeScenario implements Scenario {
             long blockA = blockRow(connection, prefix, 3, "A");
             long blockD = blockRow(connection, prefix, 9, "D");
             ctx.put("auto-purge.block.d", blockD);
-            ctx.put("auto-purge.keeps.live", keepsLiveEntityRows(ctx));
             String insert = "INSERT INTO " + prefix + "entity_spawn (time, block_rowid, uuid, wid, current_wid, x, y, z, removed)"
                 + " VALUES (?, ?, ?, 1, 1, 100000, 100, 100000, ?)";
             try (PreparedStatement statement = connection.prepareStatement(insert)) {
@@ -330,27 +328,6 @@ final class AutoPurgeScenario implements Scenario {
                 }
                 return results.getLong(1);
             }
-        }
-    }
-
-    /**
-     * @return whether CoreProtect's own purge keeps the rows that live
-     *         tracked entities refer to, as its PurgeFilter does where it
-     *         has conditions for them
-     */
-    private static boolean keepsLiveEntityRows(ScenarioContext ctx) {
-        try {
-            Class<?> filter = Class.forName("net.coreprotect.database.PurgeFilter", false,
-                ctx.api().getClass().getClassLoader());
-            for (java.lang.reflect.Method method : filter.getDeclaredMethods()) {
-                if (method.getName().equals("activeBlockNotExists")) {
-                    return true;
-                }
-            }
-            return false;
-        } catch (ReflectiveOperationException e) {
-            // No such class, or no API to find CoreProtect's classes by
-            return false;
         }
     }
 
