@@ -26,6 +26,7 @@ import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -37,7 +38,10 @@ import java.util.Set;
  *   <li>passes each phrase renderer result, with the phrase and its
  *       parameters, through {@code Branding.phrase};</li>
  *   <li>sends Bukkit {@code sendMessage(String)} and {@code Logger} message
- *       calls through {@code Branding}, which leaves out dropped phrases.</li>
+ *       calls through {@code Branding}, which leaves out dropped phrases;</li>
+ *   <li>has CoreProtect's dialog screen builder pass its lines and buttons
+ *       to {@code Branding.dialog} before it builds a screen (see
+ *       {@link BrandingRules#DIALOG_BUILDER}).</li>
  * </ul>
  */
 final class BrandingRewriter extends ClassVisitor {
@@ -45,13 +49,18 @@ final class BrandingRewriter extends ClassVisitor {
     static final String KIND_TEXT = "text";
     static final String KIND_PHRASE = "phrase";
     static final String KIND_OUTPUT = "output";
+    static final String KIND_DIALOG = "dialog";
 
     private static final String STRING_CONCAT_FACTORY = "java/lang/invoke/StringConcatFactory";
+    private static final String LIST = "Ljava/util/List;";
 
     private final String entry;
     private final Set<String> phraseRenderers;
     private final List<TransformReport.BrandingSite> sites;
     private String className;
+    /** The dialog builder's fields that the hook passes on, as they're found */
+    private final Set<String> dialogFields = new HashSet<>();
+    private boolean dialogHooked;
 
     /**
      * @param phraseRenderers {@link BrandingRules#key keys} of the phrase renderers to hook
@@ -72,14 +81,45 @@ final class BrandingRewriter extends ClassVisitor {
 
     @Override
     public FieldVisitor visitField(int access, String name, String descriptor, String signature, Object value) {
+        if (BrandingRules.DIALOG_BUILDER.equals(className) && LIST.equals(descriptor)
+            && (access & Opcodes.ACC_STATIC) == 0) {
+            dialogFields.add(name);
+        }
         return super.visitField(access, name, descriptor, signature, rebrand(name, value));
     }
 
     @Override
     public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
         String member = name + descriptor;
+        boolean dialogBuild = BrandingRules.DIALOG_BUILDER.equals(className)
+            && BrandingRules.DIALOG_BUILD.equals(name) && descriptor.startsWith("()L")
+            && (access & Opcodes.ACC_STATIC) == 0;
+        if (dialogBuild) {
+            ContractViolation.require(dialogFields.contains(BrandingRules.DIALOG_LINES)
+                    && dialogFields.contains(BrandingRules.DIALOG_BUTTONS),
+                "CoreProtect's dialog screen builder " + className + " no longer keeps its lines and buttons in the"
+                    + " List fields " + BrandingRules.DIALOG_LINES + " and " + BrandingRules.DIALOG_BUTTONS
+                    + ", which LibreProtect filters before a screen is built. Find where they are now, or the"
+                    + " dialogs would show what LibreProtect leaves out of messages.");
+        }
         return new MethodVisitor(Opcodes.ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
             private boolean duplicatedArguments;
+
+            @Override
+            public void visitCode() {
+                super.visitCode();
+                if (dialogBuild) {
+                    // Branding.dialog(this.body, this.buttons), before anything else
+                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                    super.visitFieldInsn(Opcodes.GETFIELD, className, BrandingRules.DIALOG_LINES, LIST);
+                    super.visitVarInsn(Opcodes.ALOAD, 0);
+                    super.visitFieldInsn(Opcodes.GETFIELD, className, BrandingRules.DIALOG_BUTTONS, LIST);
+                    super.visitMethodInsn(Opcodes.INVOKESTATIC, BrandingRules.BRANDING, BrandingRules.DIALOG_HOOK,
+                        BrandingRules.DIALOG_HOOK_DESCRIPTOR, false);
+                    dialogHooked = true;
+                    record(member, KIND_DIALOG, className.replace('/', '.') + "." + name, null);
+                }
+            }
 
             @Override
             public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
@@ -128,9 +168,19 @@ final class BrandingRewriter extends ClassVisitor {
 
             @Override
             public void visitMaxs(int maxStack, int maxLocals) {
-                super.visitMaxs(duplicatedArguments ? maxStack + 2 : maxStack, maxLocals);
+                int stack = duplicatedArguments ? maxStack + 2 : maxStack;
+                super.visitMaxs(dialogBuild ? Math.max(stack, 2) : stack, maxLocals);
             }
         };
+    }
+
+    @Override
+    public void visitEnd() {
+        ContractViolation.require(!BrandingRules.DIALOG_BUILDER.equals(className) || dialogHooked,
+            "CoreProtect's dialog screen builder " + className + " has no " + BrandingRules.DIALOG_BUILD + "() any"
+                + " more, before which LibreProtect filters a screen's lines and buttons. Find where screens are"
+                + " built now, or the dialogs would show what LibreProtect leaves out of messages.");
+        super.visitEnd();
     }
 
     private Object rebrand(String member, Object value) {

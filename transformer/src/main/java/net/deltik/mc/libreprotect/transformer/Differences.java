@@ -198,8 +198,13 @@ final class Differences {
             .append("when LibreProtect answered the update check.\n")
             .append("- ").append(report.countBranding(BrandingRewriter.KIND_OUTPUT))
             .append(" calls that print messages (Bukkit `sendMessage(String)` and `java.util.logging.Logger`) go ")
-            .append("through `Branding`, which skips the messages it leaves out.\n")
-            .append("- These texts that show the plugin name now say LibreProtect. `{}` marks a value that is filled ")
+            .append("through `Branding`, which skips the messages it leaves out.\n");
+        if (report.countBranding(BrandingRewriter.KIND_DIALOG) > 0) {
+            md.append("- Before CoreProtect builds the screen of a dialog on Paper, such as `/co status`'s, it passes ")
+                .append("the screen's lines and buttons to `Branding`, which leaves out the lines it leaves out of ")
+                .append("messages and the Patreon button, and has the Discord button open LibreProtect's page.\n");
+        }
+        md.append("- These texts that show the plugin name now say LibreProtect. `{}` marks a value that is filled ")
             .append("in when the message is shown:\n\n")
             .append("| Before | After | Places |\n|---|---|---|\n");
         Map<String, Long> texts = report.brandingSites.stream()

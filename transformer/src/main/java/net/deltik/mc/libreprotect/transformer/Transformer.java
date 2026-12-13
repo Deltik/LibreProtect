@@ -99,6 +99,8 @@ final class Transformer {
 
     private final Options options;
     private final TransformReport report = new TransformReport();
+    /** Whether one of upstream's own classes uses Paper's dialog API (see {@link BrandingRules#DIALOG_API}) */
+    private boolean usesDialogApi;
     private final JarContents output = new JarContents();
     private final Map<String, Origin> origins = new LinkedHashMap<>();
     private final Set<String> phraseRenderers = new HashSet<>();
@@ -174,6 +176,7 @@ final class Transformer {
                 Origin origin = classify(internalName, upstreamClasses);
                 origins.put(name, origin);
                 count(origin, name);
+                usesDialogApi |= origin == Origin.UPSTREAM && contains(data, BrandingRules.DIALOG_API);
                 data = transformClass(name, data, origin, internalName.equals(mainClass));
             }
             output.put(name, data);
@@ -181,7 +184,7 @@ final class Transformer {
 
         checkEditionGates();
         checkPluginVersionReads();
-        checkBranding();
+        checkBranding(upstreamClasses);
         ContractViolation.require(!report.egressSites.isEmpty(),
             "Found no java.net.URL connection calls to redirect. Upstream may have switched to another "
                 + "network API, which the audit should report, or removed its telemetry. Review the upstream "
@@ -468,12 +471,37 @@ final class Transformer {
         }
     }
 
-    private void checkBranding() {
+    private void checkBranding(Set<String> upstreamClasses) {
         ContractViolation.require(report.countBranding(BrandingRewriter.KIND_PHRASE) > 0,
             "Found no calls to the phrase renderer " + report.phraseRenderers + " to hook");
         ContractViolation.require(report.countBranding(BrandingRewriter.KIND_OUTPUT) > 0,
             "Found no Bukkit sendMessage(String) or java.util.logging.Logger calls to hook. Upstream may print "
                 + "messages another way now, and phrases that LibreProtect leaves out would show up.");
+        boolean dialogs = usesDialogApi
+            || upstreamClasses.stream().anyMatch(name -> name.startsWith(BrandingRules.DIALOG_PACKAGE));
+        ContractViolation.require(!dialogs || report.countBranding(BrandingRewriter.KIND_DIALOG) > 0,
+            "Upstream has dialogs (" + BrandingRules.DIALOG_PACKAGE + ", or uses Paper's " + BrandingRules.DIALOG_API
+                + "), but no " + BrandingRules.DIALOG_BUILDER + " to hook. Upstream may build their screens another "
+                + "way now, and dialogs would show what LibreProtect leaves out of messages, such as upstream's "
+                + "Patreon link.");
+    }
+
+    /**
+     * @return whether a class file mentions the text, such as a package that
+     *         its constant pool names, which is stored as ASCII there
+     */
+    static boolean contains(byte[] data, String ascii) {
+        byte[] wanted = ascii.getBytes(StandardCharsets.US_ASCII);
+        outer:
+        for (int i = 0; i + wanted.length <= data.length; i++) {
+            for (int j = 0; j < wanted.length; j++) {
+                if (data[i + j] != wanted[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     private void checkNoRawEgress(Set<String> upstreamClasses) {
@@ -566,6 +594,7 @@ final class Transformer {
         Map<String, String> brandingHooks = new LinkedHashMap<>();
         brandingHooks.put(BrandingRules.PHRASE_HOOK, BrandingRules.PHRASE_HOOK_DESCRIPTOR);
         brandingHooks.put(BrandingRules.SEND_MESSAGE, BrandingRules.SEND_MESSAGE_HOOK_DESCRIPTOR);
+        brandingHooks.put(BrandingRules.DIALOG_HOOK, BrandingRules.DIALOG_HOOK_DESCRIPTOR);
         BrandingRules.LOGGER_HOOKS.forEach((method, descriptor) ->
             brandingHooks.put(method.substring(0, method.indexOf('(')), descriptor));
         brandingHooks.forEach((name, descriptor) -> ContractViolation.require(hasPublicStatic(branding, name, descriptor),

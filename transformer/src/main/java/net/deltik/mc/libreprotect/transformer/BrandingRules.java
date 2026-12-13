@@ -54,6 +54,28 @@ final class BrandingRules {
     static final String SEND_MESSAGE_DESCRIPTOR = "(Ljava/lang/String;)V";
     static final String SEND_MESSAGE_HOOK_DESCRIPTOR = "(Lorg/bukkit/command/CommandSender;Ljava/lang/String;)V";
 
+    /**
+     * Where later CoreProtect 25 builds assemble the screens of their dialogs
+     * on Paper, such as {@code /co status}'s, which show lines and buttons
+     * that don't go through {@code sendMessage(String)}. Its {@code build()}
+     * first passes the lines and buttons, by these fields, to
+     * {@code Branding.dialog}, which leaves out what LibreProtect leaves out
+     * of messages.
+     */
+    static final String DIALOG_BUILDER = "net/coreprotect/command/ui/UiScreen$Builder";
+    static final String DIALOG_BUILD = "build";
+    static final String DIALOG_LINES = "body";
+    static final String DIALOG_BUTTONS = "buttons";
+    static final String DIALOG_HOOK = "dialog";
+    static final String DIALOG_HOOK_DESCRIPTOR = "(Ljava/util/List;Ljava/util/List;)V";
+    /**
+     * The package of CoreProtect's dialogs, and the package of Paper's
+     * dialog API: where upstream has either package's classes or refers to
+     * the API, the hook must find the builder
+     */
+    static final String DIALOG_PACKAGE = "net/coreprotect/command/ui/";
+    static final String DIALOG_API = "io/papermc/paper/dialog/";
+
     static final String LOGGER = "java/util/logging/Logger";
     /** {@link java.util.logging.Logger} methods that print a message, and the descriptor of their replacement */
     static final Map<String, String> LOGGER_HOOKS = Map.of(
@@ -84,7 +106,9 @@ final class BrandingRules {
         // Lookup header: "CoreProtect | Lookup Results"
         Pattern.compile("()" + UPSTREAM_NAME + "(?=" + FORMAT + " \\| )"),
         // The name alone after a color: DARK_AQUA + "CoreProtect"
-        Pattern.compile("^((?:[\\u0001\\u0002]|\u00A7[0-9a-fk-orxA-FK-ORX])+)" + UPSTREAM_NAME + "$"));
+        Pattern.compile("^((?:[\\u0001\\u0002]|\u00A7[0-9a-fk-orxA-FK-ORX])+)" + UPSTREAM_NAME + "$"),
+        // The name and only a value after it, as /co status's header title: "CoreProtect" + edition
+        Pattern.compile("^()" + UPSTREAM_NAME + "(?=[\\u0001\\u0002]\\z)"));
 
     private BrandingRules() {
     }

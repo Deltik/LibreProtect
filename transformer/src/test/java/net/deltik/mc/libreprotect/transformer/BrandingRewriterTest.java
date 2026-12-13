@@ -28,7 +28,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -46,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BrandingRewriterTest {
@@ -225,8 +229,13 @@ class BrandingRewriterTest {
             "LibreProtect\u0001 | \u0001");
         expected.put("\u0001CoreProtect",
             "\u0001LibreProtect");
+        // CoreProtect 25's /co status header title, with the edition after it
+        expected.put("CoreProtect\u0001",
+            "LibreProtect\u0001");
         expected.put("CoreProtect",
             "CoreProtect");
+        expected.put("CoreProtect-\u0001",
+            "CoreProtect-\u0001");
         expected.put("plugins/CoreProtect/",
             "plugins/CoreProtect/");
         expected.put("CoreProtect/v\u0001 (by Intelli)",
@@ -252,5 +261,105 @@ class BrandingRewriterTest {
     void sameInstance() {
         String text = "plugins/CoreProtect/";
         assertSame(text, BrandingRules.rebrand(text));
+    }
+
+    @Nested
+    @DisplayName("CoreProtect's dialog screen builder")
+    class Dialogs {
+
+        private static final String LIST = "Ljava/util/List;";
+
+        /**
+         * @return a class like CoreProtect's dialog screen builder, with a
+         *         constructor that takes its lines and buttons, and a
+         *         {@code build()} that returns the lines
+         */
+        private static byte[] builder(boolean buttons, boolean build) {
+            String name = BrandingRules.DIALOG_BUILDER;
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER, name, null,
+                "java/lang/Object", null);
+            writer.visitField(Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL, BrandingRules.DIALOG_LINES, LIST, null, null)
+                .visitEnd();
+            if (buttons) {
+                writer.visitField(Opcodes.ACC_PRIVATE | Opcodes.ACC_FINAL, BrandingRules.DIALOG_BUTTONS, LIST, null,
+                    null).visitEnd();
+            }
+            MethodVisitor init = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "(" + LIST + LIST + ")V", null,
+                null);
+            init.visitCode();
+            init.visitVarInsn(Opcodes.ALOAD, 0);
+            init.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            init.visitVarInsn(Opcodes.ALOAD, 0);
+            init.visitVarInsn(Opcodes.ALOAD, 1);
+            init.visitFieldInsn(Opcodes.PUTFIELD, name, BrandingRules.DIALOG_LINES, LIST);
+            if (buttons) {
+                init.visitVarInsn(Opcodes.ALOAD, 0);
+                init.visitVarInsn(Opcodes.ALOAD, 2);
+                init.visitFieldInsn(Opcodes.PUTFIELD, name, BrandingRules.DIALOG_BUTTONS, LIST);
+            }
+            init.visitInsn(Opcodes.RETURN);
+            init.visitMaxs(0, 0);
+            init.visitEnd();
+            if (build) {
+                MethodVisitor method = writer.visitMethod(Opcodes.ACC_PUBLIC, BrandingRules.DIALOG_BUILD, "()" + LIST,
+                    null, null);
+                method.visitCode();
+                method.visitVarInsn(Opcodes.ALOAD, 0);
+                method.visitFieldInsn(Opcodes.GETFIELD, name, BrandingRules.DIALOG_LINES, LIST);
+                method.visitInsn(Opcodes.ARETURN);
+                method.visitMaxs(0, 0);
+                method.visitEnd();
+            }
+            writer.visitEnd();
+            return writer.toByteArray();
+        }
+
+        private static byte[] rewrite(byte[] original, List<TransformReport.BrandingSite> sites) {
+            ClassWriter writer = new ClassWriter(0);
+            new ClassReader(original).accept(new BrandingRewriter(writer, "builder.class", Set.of(), sites), 0);
+            return writer.toByteArray();
+        }
+
+        @Test
+        @DisplayName("passes a screen's lines and buttons to Branding.dialog before building it")
+        void hooksBuild() throws Exception {
+            List<TransformReport.BrandingSite> sites = new ArrayList<>();
+            byte[] rewritten = rewrite(builder(true, true), sites);
+            assertEquals(1, sites.size());
+            assertEquals(BrandingRewriter.KIND_DIALOG, sites.get(0).kind());
+
+            String binaryName = BrandingRules.DIALOG_BUILDER.replace('/', '.');
+            Class<?> type = new ClassLoader(BrandingRewriterTest.class.getClassLoader()) {
+                Class<?> define() {
+                    return defineClass(binaryName, rewritten, 0, rewritten.length);
+                }
+            }.define();
+            Field drop = Class.forName("net.deltik.mc.libreprotect.Branding").getDeclaredField("DROP");
+            drop.setAccessible(true);
+            List<Object> lines = new ArrayList<>(List.of("Version: LibreProtect", AQUA + drop.get(null)));
+            List<Object> buttons = new ArrayList<>(List.of("Refresh", "https://www.patreon.com/coreprotect/"));
+            Object builder = type.getConstructor(List.class, List.class).newInstance(lines, buttons);
+
+            assertSame(lines, type.getMethod(BrandingRules.DIALOG_BUILD).invoke(builder));
+            assertEquals(List.of("Version: LibreProtect"), lines);
+            assertEquals(List.of("Refresh"), buttons);
+        }
+
+        @Test
+        @DisplayName("fails the build when the builder no longer keeps its lines and buttons where it did")
+        void fieldsMoved() {
+            ContractViolation violation = assertThrows(ContractViolation.class,
+                () -> rewrite(builder(false, true), new ArrayList<>()));
+            assertTrue(violation.getMessage().contains(BrandingRules.DIALOG_BUTTONS), violation.getMessage());
+        }
+
+        @Test
+        @DisplayName("fails the build when the builder no longer has build()")
+        void buildGone() {
+            ContractViolation violation = assertThrows(ContractViolation.class,
+                () -> rewrite(builder(true, false), new ArrayList<>()));
+            assertTrue(violation.getMessage().contains("build()"), violation.getMessage());
+        }
     }
 }

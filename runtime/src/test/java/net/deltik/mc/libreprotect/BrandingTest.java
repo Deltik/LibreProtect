@@ -50,7 +50,8 @@ class BrandingTest {
     /** Stands in for CoreProtect's phrase enum, which Branding only knows by constant name */
     enum Phrase {
         STATUS_LICENSE, INVALID_DONATION_KEY, VALID_DONATION_KEY, LINK_PATREON, LINK_DISCORD, LINK_DOWNLOAD,
-        ENJOY_COREPROTECT, STATUS_VERSION, HELP_HEADER, ENABLE_SUCCESS, NO_PERMISSION, PATCH_OUTDATED_2
+        ENJOY_COREPROTECT, STATUS_VERSION, HELP_HEADER, ENABLE_SUCCESS, NO_PERMISSION, PATCH_OUTDATED_2,
+        CORE_NOT_READY, UI_TITLE_MENU
     }
 
     private static final String WHITE = ChatColor.WHITE.toString();
@@ -149,6 +150,10 @@ class BrandingTest {
             assertEquals("LibreProtect has been successfully enabled!",
                 Branding.phrase(Phrase.ENABLE_SUCCESS, new String[] {"CoreProtect"},
                     "CoreProtect has been successfully enabled!"));
+            assertEquals("LibreProtect is not ready.",
+                Branding.phrase(Phrase.CORE_NOT_READY, new String[0], "CoreProtect is not ready."));
+            assertEquals("LibreProtect Menu",
+                Branding.phrase(Phrase.UI_TITLE_MENU, new String[0], "CoreProtect Menu"));
         }
 
         @Test
@@ -218,6 +223,130 @@ class BrandingTest {
         void notForgeable() {
             assertFalse(Branding.isDropped("\uFDD0\uFDD1 player text"));
             assertTrue(Branding.DROP.length() > 32);
+        }
+    }
+
+    /** Stands in for CoreProtect's dialog line, which Branding only knows by its fields */
+    public static final class Line {
+        private final String key;
+        private final String markup;
+        private final Line subline;
+
+        Line(String key, String markup, Line subline) {
+            this.key = key;
+            this.markup = markup;
+            this.subline = subline;
+        }
+
+        @Override
+        public String toString() {
+            return key + markup + (subline == null ? "" : " / " + subline);
+        }
+    }
+
+    /** Stands in for CoreProtect's dialog action */
+    public static final class Action {
+        private final String value;
+
+        private Action(String value) {
+            this.value = value;
+        }
+
+        public static Action openUrl(String url) {
+            return new Action(url);
+        }
+
+        public static Action callback() {
+            return new Action(null);
+        }
+    }
+
+    /** Stands in for CoreProtect's dialog button */
+    public static final class Button {
+        private final String label;
+        private final String tooltip;
+        private final int width;
+        private final Action action;
+
+        private Button(String label, String tooltip, int width, Action action) {
+            this.label = label;
+            this.tooltip = tooltip;
+            this.width = width;
+            this.action = action;
+        }
+
+        public static Button of(String label, String tooltip, Action action) {
+            return new Button(label, tooltip, 145, action);
+        }
+
+        @Override
+        public String toString() {
+            return label + " " + tooltip + " " + width + " " + (action == null ? null : action.value);
+        }
+    }
+
+    /** A button whose class has no factory that Branding can make a new one with */
+    public static final class FixedButton {
+        private final String label;
+        private final Action action;
+
+        FixedButton(String label, Action action) {
+            this.label = label;
+            this.action = action;
+        }
+    }
+
+    @Nested
+    @DisplayName("dialog()")
+    class Dialogs {
+
+        private static final String DISCORD = "https://www.coreprotect.net/discord/";
+        private static final String PATREON = "https://www.patreon.com/coreprotect/";
+
+        @Test
+        @DisplayName("leaves out lines that show a dropped phrase, in themselves or a line under them")
+        void lines() {
+            Line version = new Line("Version:", WHITE + "LibreProtect v25.0-libre1.", null);
+            Line website = new Line("Website:", WHITE + "github.com/Deltik/LibreProtect", null);
+            List<Object> lines = new ArrayList<>(List.of(version, new Line(null, WHITE + Branding.DROP, null),
+                new Line("Database:", "SQLite", new Line(null, Branding.DROP, null)), website));
+
+            Branding.dialog(lines, new ArrayList<>());
+
+            assertEquals(List.of(version, website), lines);
+        }
+
+        @Test
+        @DisplayName("leaves out upstream's Patreon button and has its Discord button open LibreProtect's page")
+        void buttons() {
+            Button refresh = Button.of("Refresh", null, Action.callback());
+            Button menu = Button.of("Menu", null, Action.callback());
+            List<Object> buttons = new ArrayList<>(List.of(refresh, Button.of("Discord", DISCORD,
+                Action.openUrl(DISCORD)), Button.of("Patreon", PATREON, Action.openUrl(PATREON)), menu));
+
+            Branding.dialog(new ArrayList<>(), buttons);
+
+            assertEquals(List.of(refresh.toString(), "Website " + PrivacyConstants.FORK_URL + " 145 "
+                + PrivacyConstants.FORK_URL, menu.toString()), buttons.stream().map(Object::toString).toList());
+        }
+
+        @Test
+        @DisplayName("leaves out the Discord button if its class can't make a new one")
+        void noFactory() {
+            List<Object> buttons = new ArrayList<>(List.of(new FixedButton("Discord", Action.openUrl(DISCORD))));
+
+            Branding.dialog(null, buttons);
+
+            assertEquals(List.of(), buttons);
+        }
+
+        @Test
+        @DisplayName("never throws, whatever it is given")
+        void neverThrows() {
+            Branding.dialog(null, null);
+            List<Object> fixed = List.of(new Line(null, Branding.DROP, null));
+            Branding.dialog(fixed, List.of(Button.of("Patreon", PATREON, Action.openUrl(PATREON))));
+            assertEquals(1, fixed.size());
         }
     }
 

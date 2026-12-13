@@ -607,6 +607,16 @@ class TransformerTest {
         }
 
         @Test
+        @DisplayName("dialogs without the screen builder that LibreProtect filters")
+        void dialogsWithoutBuilder() {
+            String message = violation(upstream -> upstream.upstreamExtra.put("net/coreprotect/paper/Dialogs.class",
+                SyntheticExtensions.codeClass("net/coreprotect/paper/Dialogs", "java/lang/Object", List.of(
+                    method -> method.visitLdcInsn(Type.getObjectType("io/papermc/paper/dialog/Dialog")),
+                    method -> method.visitInsn(Opcodes.POP))))).getMessage();
+            assertTrue(message.contains(BrandingRules.DIALOG_BUILDER), message);
+        }
+
+        @Test
         @DisplayName("renamed edition check")
         void missingGate() {
             String message = violation(upstream -> upstream.gates.remove("isCommunityEdition")).getMessage();

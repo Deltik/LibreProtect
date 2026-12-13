@@ -23,6 +23,12 @@ package net.deltik.mc.libreprotect;
 import net.deltik.mc.libreprotect.update.UpdatePhrases;
 import org.bukkit.command.CommandSender;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -44,6 +50,8 @@ import java.util.logging.Logger;
  *   <li>Every Bukkit {@code sendMessage(String)} call and every
  *       {@link Logger} call goes through {@link #sendMessage} or {@link #log},
  *       which leave out messages that contain a dropped phrase.</li>
+ *   <li>Later CoreProtect 25 builds' dialogs on Paper pass their lines and
+ *       buttons through {@link #dialog} before a screen is built.</li>
  * </ul>
  *
  * <p>Only JDK and Bukkit types may be used here, as in {@link Bootstrap}.
@@ -71,7 +79,7 @@ public final class Branding {
     /** Phrases in which the plugin names itself */
     static final Set<String> SELF_NAMING = Set.of(
         "ENABLE_SUCCESS", "ENABLE_FAILED", "DISABLE_SUCCESS", "STATUS_VERSION", "HELP_HEADER", "LOOKUP_HEADER",
-        "UPDATE_HEADER", "VERSION_INCOMPATIBLE");
+        "UPDATE_HEADER", "VERSION_INCOMPATIBLE", "CORE_NOT_READY", "UI_TITLE_MENU");
 
     /** Links to upstream's community and downloads, as a label and LibreProtect's replacement link */
     static final Map<String, String[]> LINKS = Map.of(
@@ -83,6 +91,15 @@ public final class Branding {
      * stays and only the link changes. "Discord" doesn't fit a website.
      */
     static final Set<String> RELINKED = Set.of("LINK_DOWNLOAD");
+
+    /** Links of upstream's buttons in dialogs, which LibreProtect leaves out */
+    static final Set<String> DROPPED_LINKS = Set.of("patreon.com/coreprotect");
+
+    /** A link of upstream's buttons in dialogs, whose button links to LibreProtect instead */
+    static final String DISCORD_LINK = "coreprotect.net/discord";
+
+    /** How deep {@link #texts} looks into the objects that a dialog's lines and buttons hold */
+    private static final int TEXT_DEPTH = 3;
 
     /** Upstream's "Enjoy CoreProtect? Join our Discord!" startup line */
     static final String INTRODUCTION = "ENJOY_COREPROTECT";
@@ -159,6 +176,114 @@ public final class Branding {
 
     static boolean isDropped(String message) {
         return message != null && message.contains(DROP);
+    }
+
+    /**
+     * Called by CoreProtect's dialog screen builder with the lines and
+     * buttons of a screen, before it builds it: leaves out each line that
+     * shows a dropped phrase, such as the donation-key line of
+     * {@code /co status}, and the button to upstream's Patreon page, and has
+     * the button to upstream's Discord link to LibreProtect instead.
+     * CoreProtect's types aren't known here, so this reads their text
+     * fields, and makes the new button with the button's and its action's
+     * own factories, {@code of(String, String, action)} and
+     * {@code openUrl(String)}; without them, it leaves the button out.
+     *
+     * @param lines   the screen's lines, which this may change
+     * @param buttons the screen's buttons, which this may change
+     */
+    public static void dialog(List<Object> lines, List<Object> buttons) {
+        try {
+            if (lines != null) {
+                lines.removeIf(line -> texts(line).stream().anyMatch(Branding::isDropped));
+            }
+            if (buttons == null) {
+                return;
+            }
+            for (ListIterator<Object> iterator = buttons.listIterator(); iterator.hasNext(); ) {
+                Object button = iterator.next();
+                List<String> texts = texts(button);
+                if (texts.stream().anyMatch(text -> isDropped(text)
+                    || DROPPED_LINKS.stream().anyMatch(text::contains))) {
+                    iterator.remove();
+                } else if (texts.stream().anyMatch(text -> text.contains(DISCORD_LINK))) {
+                    Object relinked = websiteButton(button);
+                    if (relinked == null) {
+                        iterator.remove();
+                    } else {
+                        iterator.set(relinked);
+                    }
+                }
+            }
+        } catch (RuntimeException | LinkageError e) {
+            // Show the screen unchanged
+        }
+    }
+
+    /**
+     * @return the text in an object's fields, and in the fields of the
+     *         objects of the same class loader that it holds, such as a
+     *         button's action
+     */
+    static List<String> texts(Object object) {
+        List<String> texts = new ArrayList<>();
+        collectTexts(object, object == null ? null : object.getClass().getClassLoader(), TEXT_DEPTH, texts);
+        return texts;
+    }
+
+    private static void collectTexts(Object object, ClassLoader loader, int depth, List<String> texts) {
+        if (object == null || depth == 0) {
+            return;
+        }
+        if (object instanceof String) {
+            texts.add((String) object);
+            return;
+        }
+        if (object.getClass().getClassLoader() != loader || object.getClass().isEnum()) {
+            return;
+        }
+        for (Class<?> type = object.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()
+                    || !field.trySetAccessible()) {
+                    continue;
+                }
+                try {
+                    collectTexts(field.get(object), loader, depth - 1, texts);
+                } catch (IllegalAccessException e) {
+                    // Not text that could show
+                }
+            }
+        }
+    }
+
+    /**
+     * @return a button like this one, labeled Website, that opens
+     *         LibreProtect's page, or {@code null} if the button's class
+     *         can't make one
+     */
+    static Object websiteButton(Object button) {
+        Class<?> type = button.getClass();
+        for (Field field : type.getDeclaredFields()) {
+            Class<?> action = field.getType();
+            if (Modifier.isStatic(field.getModifiers()) || action.getClassLoader() != type.getClassLoader()) {
+                continue;
+            }
+            try {
+                Method openUrl = action.getMethod("openUrl", String.class);
+                Method of = type.getMethod("of", String.class, String.class, action);
+                if (!Modifier.isStatic(openUrl.getModifiers()) || !action.isAssignableFrom(openUrl.getReturnType())
+                    || !Modifier.isStatic(of.getModifiers()) || !type.isAssignableFrom(of.getReturnType())
+                    || !openUrl.trySetAccessible() || !of.trySetAccessible()) {
+                    continue;
+                }
+                return of.invoke(null, LINKS.get("LINK_DISCORD")[0], PrivacyConstants.FORK_URL,
+                    openUrl.invoke(null, PrivacyConstants.FORK_URL));
+            } catch (ReflectiveOperationException e) {
+                // Not the action, or no factory for it
+            }
+        }
+        return null;
     }
 
     /** Replaces {@code sendMessage(String)} of {@link CommandSender} and its subinterfaces */
