@@ -469,6 +469,11 @@ class CapabilitiesTest {
         AtomicLong counter = (AtomicLong) coreProtect.get("ConfigHandler.autoPurgeRowsPurged");
         long before = counter.get();
         coreProtect.set("Process.lastLockUpdate", 12345);
+        if (Upstream.coreProtect().has(Names.DATABASE + "#activeRelationalLock")) {
+            // A lease, which renews the lock by itself, so that reset() leaves the heartbeat alone; a test that
+            // loaded CoreProtect's database may have left one behind
+            coreProtect.set("Database.activeRelationalLock", null);
+        }
 
         capabilities.require(Hooks.AUTO_PURGE_COUNTER).add(5);
         capabilities.require(Hooks.LOCK_HEARTBEAT).reset();
